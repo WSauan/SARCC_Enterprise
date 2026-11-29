@@ -11,6 +11,7 @@
     "scheduler/fetch_tasks.ps1": "b4da838a42374842d9883110383269450eb5572e5510c41ceabe510dc7794a89",
     "scheduler/remove_task.ps1": "ae1b8666d000fa93e37c2c483d9f6b681f0532460b8a09f9ea29c8f8c618ac70",
     "scheduler/schedule_task.ps1": "5c1d8aea079ff38d7038e0b7a0c8a49b4de638edd7d682e410eddd58dfce9714",
+    "scheduler/toggle_task.ps1": "a154d1c71ca79a2b21ebe682de96a652529bcdb2ded3f9ffd7cd1d05e9446fb3",
     "shell/run_command.ps1": "a4e436eb9a6eb6acc171929cd9f1a1bed7d606012f175821a9c426dc6899aede",
     "software/check_updates.ps1": "473351917d0701b0cd8d9c573b738a9adda0dd65c3c548e91865ec499dd3976c",
     "software/drivers_collect.ps1": "c457c892710acec0e975d7ec67618fa6c38cfd2ff5fcba449fad440689bf669a",

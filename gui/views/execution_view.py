@@ -11,6 +11,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QFileDialog,
     QGroupBox,
@@ -473,6 +474,17 @@ class ExecutionView(BaseView):
         header_lote = QHBoxLayout()
         header_lote.addStretch()
 
+        # Seletor de Notificação
+        header_lote.addWidget(QLabel("Notificações:"))
+        self.cmb_notify_mode = QComboBox()
+        self.cmb_notify_mode.setFixedHeight(32)
+        self.cmb_notify_mode.addItems(["A cada script", "Apenas no fim do lote", "Apenas em falhas"])
+        self.cmb_notify_mode.setStyleSheet("padding: 0 10px;")
+        self.cmb_notify_mode.currentTextChanged.connect(self._change_notification_mode)
+        header_lote.addWidget(self.cmb_notify_mode)
+
+        self.btn_remove_selected = QPushButton("🗑️ Remover Selecionados")
+
         self.btn_remove_selected = QPushButton("🗑️ Remover Selecionados")
         self.btn_remove_selected.setFixedHeight(32)
         self.btn_remove_selected.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -525,6 +537,15 @@ class ExecutionView(BaseView):
 
         bottom_layout.addWidget(console_group, stretch=40)
         main_layout.addLayout(bottom_layout, stretch=1)
+
+    def _change_notification_mode(self, text: str):
+        from core.config import set_notification_mode
+        if text == "A cada script":
+            set_notification_mode("script")
+        elif text == "Apenas no fim do lote":
+            set_notification_mode("lote")
+        elif text == "Apenas em falhas":
+            set_notification_mode("falha")
 
     def _reset_discover_button(self):
         self.is_discovering = False
@@ -983,36 +1004,43 @@ class ExecutionView(BaseView):
             pass
 
     def _verificar_fim_do_lote(self):
-        """Notifica a conclusão de cada execução e do lote geral."""
+        """Notifica a conclusão baseado na preferência do usuário."""
         tray = getattr(self.main_window, "tray_icon", None)
+        if not tray:
+            return
 
-        # Pega os dados da execução que acabou de terminar
-        # (vamos passar isso pelo sinal, veja o passo 2)
-        if hasattr(self, "_last_finished_script") and hasattr(self, "_last_finished_target"):
-            script_name = self._last_finished_script
-            target = self._last_finished_target
-            status = self._last_finished_status
-            sucesso = "SUCESSO" in status.upper()
+        from core.config import get_notification_mode
+        mode = get_notification_mode()
 
-            if tray:
-                # Se for uma execução única (apenas 1 no total), notifica com detalhes
-                if self._lote_total == 1:
-                    title = f"SARCC - {script_name} Concluído" if sucesso else f"SARCC - {script_name} Falhou"
-                    msg = f"Alvo: {target}\nStatus: {status}"
-                    icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
-                    tray.showMessage(title, msg, icon, 10000)
-                # Se for lote, acumula e notifica no final
-                else:
-                    # Notifica cada execução separadamente (como você pediu)
-                    title = f"SARCC - {script_name}"
-                    msg = f"Alvo: {target} | {status}"
-                    icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
-                    tray.showMessage(title, msg, icon, 5000)
+        # Dados da última execução
+        script_name = getattr(self, "_last_finished_script", "Script")
+        target = getattr(self, "_last_finished_target", "Alvo")
+        status = getattr(self, "_last_finished_status", "Concluído")
+        sucesso = "SUCESSO" in status.upper()
 
-        # Verifica se o lote geral acabou
+        # Executa a notificação se o modo permitir
+        should_notify = False
+        if mode == "script":
+            should_notify = True
+        elif mode == "falha" and not sucesso:
+            should_notify = True
+
+        if should_notify and self._lote_total == 1:
+            # Notificação individual (só se for 1 execução total)
+            title = f"SARCC - {script_name} {'Concluído' if sucesso else 'Falhou'}"
+            msg = f"Alvo: {target}\nStatus: {status}"
+            icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
+            tray.showMessage(title, msg, icon, 10000)
+        elif should_notify and self._lote_total > 1 and mode == "script":
+            # Notificação individual em lote (modo 'script')
+            title = f"SARCC - {script_name}"
+            msg = f"Alvo: {target} | {status}"
+            icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
+            tray.showMessage(title, msg, icon, 5000)
+
+        # Verifica se o lote geral acabou (Sempre notifica no fim do lote, independente do modo)
         if self._lote_total > 0 and self._lote_concluidos >= self._lote_total:
-            if tray and self._lote_total > 1:
-                # Aviso final do lote (só se for mais de 1)
+            if self._lote_total > 1:
                 msg = f"{self._lote_sucessos} Sucesso(s) e {self._lote_falhas} Falha(s)."
                 icon = QSystemTrayIcon.MessageIcon.Warning if self._lote_falhas > 0 else QSystemTrayIcon.MessageIcon.Information
                 tray.showMessage("SARCC - Lote Finalizado", msg, icon, 10000)

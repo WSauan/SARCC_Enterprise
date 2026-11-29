@@ -38,6 +38,15 @@ CATEGORY_TIMEOUTS = {
     "Outros": 300,
 }
 
+# Configuração de Notificações (Padrão: a cada script)
+def get_notification_mode() -> str:
+    """Retorna o modo de notificação (script, lote, falha)."""
+    return os.environ.get("SARCC_NOTIFICATION_MODE", "script")
+
+def set_notification_mode(mode: str) -> None:
+    """Salva a preferência (em memória para ser lida na mesma sessão)."""
+    os.environ["SARCC_NOTIFICATION_MODE"] = mode
+
 def get_glpi_oauth() -> dict:
     """Retorna as credenciais OAuth do GLPI (env ou DPAPI)."""
     return {
