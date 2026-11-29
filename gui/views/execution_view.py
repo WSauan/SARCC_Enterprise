@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QSystemTrayIcon,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -323,6 +324,12 @@ class ExecutionView(BaseView):
         self.script_service = ScriptService(self.script_repo)
         self.discovered_host_ips: dict[str, str] = {}
         self.is_discovering = False
+
+        self._lote_total = 0
+        self._lote_concluidos = 0
+        self._lote_sucessos = 0
+        self._lote_falhas = 0
+
         self._setup_ui()
 
     def _setup_ui(self):
@@ -859,6 +866,11 @@ class ExecutionView(BaseView):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        self._lote_total = total_tarefas
+        self._lote_concluidos = 0
+        self._lote_sucessos = 0
+        self._lote_falhas = 0
+
         for script in scripts_selecionados:
             # Pega o timeout com base na categoria (Rede, Manutenção, etc)
             categoria_do_script = script.get("categoria", "Outros")
@@ -869,7 +881,7 @@ class ExecutionView(BaseView):
                 script["nome"],
                 script["conteudo"],
                 credentials=credentials,
-                timeout_seconds=timeout_categoria # <-- Passando o tempo correto
+                timeout_seconds=timeout_categoria
             )
 
     def _get_selected_script_names(self) -> set:
@@ -967,9 +979,29 @@ class ExecutionView(BaseView):
         except RuntimeError:
             pass
 
+    def _verificar_fim_do_lote(self):
+        """Verifica se todas as tarefas do lote atual terminaram e dispara a notificação."""
+        if self._lote_total > 0 and self._lote_concluidos >= self._lote_total:
+            # Pega a referência do tray_icon global que foi injetada no main_window
+            tray = getattr(self.main_window, "tray_icon", None)
+            if tray:
+                msg = f"Lote concluído: {self._lote_sucessos} Sucesso(s) e {self._lote_falhas} Falha(s)."
+                if self._lote_falhas > 0:
+                    tray.showMessage("SARCC - Lote Finalizado com Falhas", msg, QSystemTrayIcon.MessageIcon.Warning, 10000)
+                else:
+                    tray.showMessage("SARCC - Lote Finalizado", msg, QSystemTrayIcon.MessageIcon.Information, 10000)
+
+            # Reseta os contadores para o próximo lote
+            self._lote_total = 0
+            self._lote_concluidos = 0
+            self._lote_sucessos = 0
+            self._lote_falhas = 0
+
     def update_status_finish(self, target_pc, status, json_data, item_target, item_status, item_resume, item_fim):
         json_data = json_data if isinstance(json_data, dict) else {}
         sucesso = False
+
+        # Parte 1: Atualização Visual da Tabela
         try:
             self.table.setSortingEnabled(False)
             status_str = str(status or "Concluído")
@@ -1003,6 +1035,7 @@ class ExecutionView(BaseView):
         except RuntimeError:
             return
 
+        # Parte 2: Log Detalhado no Console
         linhas_console = []
         script_name = json_data.get("Script", "Ação Remota")
         linhas_console.append("=" * 80)
@@ -1039,7 +1072,16 @@ class ExecutionView(BaseView):
         except RuntimeError:
             pass
 
+        # Parte 3: Contadores de Notificação (NOVO)
+        self._lote_concluidos += 1
+        if sucesso:
+            self._lote_sucessos += 1
+        else:
+            self._lote_falhas += 1
+        self._verificar_fim_do_lote()
+
     def update_status_error(self, target_pc, error_msg, item_target, item_status, item_resume, item_fim):
+        # Parte 1: Atualização Visual da Tabela
         try:
             self.table.setSortingEnabled(False)
             item_status.setText("Erro Fatal")
@@ -1053,6 +1095,7 @@ class ExecutionView(BaseView):
         except RuntimeError:
             return
 
+        # Parte 2: Log Detalhado no Console
         linhas_erro = [
             "=" * 80,
             f" [ SARCC ] ERRO CRÍTICO / FALHA DE CONEXÃO - ALVO: {target_pc}",
@@ -1069,3 +1112,8 @@ class ExecutionView(BaseView):
             self.refresh_console()
         except RuntimeError:
             pass
+
+        # Parte 3: Contadores de Notificação (NOVO)
+        self._lote_concluidos += 1
+        self._lote_falhas += 1
+        self._verificar_fim_do_lote()

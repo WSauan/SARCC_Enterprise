@@ -4,7 +4,7 @@ import sys
 
 import qdarktheme
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
 from core.config import ensure_dirs
 from core.resources import resource_path
@@ -48,8 +48,10 @@ def main():
     app = QApplication(sys.argv)
 
     icon_path = resource_path("logo.ico")
+    icon_obj = None
     if os.path.exists(icon_path):
-        app.setWindowIcon(QIcon(icon_path))
+        icon_obj = QIcon(icon_path)
+        app.setWindowIcon(icon_obj)
         log.info(f"Ícone carregado: {icon_path}")
     else:
         log.warning(f"Ícone não encontrado em {icon_path} — usando padrão do Qt")
@@ -60,7 +62,22 @@ def main():
 
     app.setStyleSheet(qdarktheme.load_stylesheet("dark"))
 
+    # --- NOVO: Criação do System Tray Icon Global ---
+    tray_icon = QSystemTrayIcon(icon_obj, app)
+    tray_icon.setToolTip("SARCC Enterprise")
+
+    # Quando o usuário clicar na notificação, restaura o app
+    def on_tray_message_clicked():
+        window.showNormal()
+        window.activateWindow()
+        window.raise_()
+
+    tray_icon.messageClicked.connect(on_tray_message_clicked)
+    tray_icon.show()
+
     window = MainWindow()
+    # Passa a referência do tray_icon para a janela principal
+    window.tray_icon = tray_icon
     window.show()
 
     exit_code = app.exec()
