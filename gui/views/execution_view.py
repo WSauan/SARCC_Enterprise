@@ -329,6 +329,9 @@ class ExecutionView(BaseView):
         self._lote_concluidos = 0
         self._lote_sucessos = 0
         self._lote_falhas = 0
+        self._last_finished_script = None
+        self._last_finished_target = None
+        self._last_finished_status = None
 
         self._setup_ui()
 
@@ -980,22 +983,48 @@ class ExecutionView(BaseView):
             pass
 
     def _verificar_fim_do_lote(self):
-        """Verifica se todas as tarefas do lote atual terminaram e dispara a notificação."""
-        if self._lote_total > 0 and self._lote_concluidos >= self._lote_total:
-            # Pega a referência do tray_icon global que foi injetada no main_window
-            tray = getattr(self.main_window, "tray_icon", None)
-            if tray:
-                msg = f"Lote concluído: {self._lote_sucessos} Sucesso(s) e {self._lote_falhas} Falha(s)."
-                if self._lote_falhas > 0:
-                    tray.showMessage("SARCC - Lote Finalizado com Falhas", msg, QSystemTrayIcon.MessageIcon.Warning, 10000)
-                else:
-                    tray.showMessage("SARCC - Lote Finalizado", msg, QSystemTrayIcon.MessageIcon.Information, 10000)
+        """Notifica a conclusão de cada execução e do lote geral."""
+        tray = getattr(self.main_window, "tray_icon", None)
 
-            # Reseta os contadores para o próximo lote
+        # Pega os dados da execução que acabou de terminar
+        # (vamos passar isso pelo sinal, veja o passo 2)
+        if hasattr(self, "_last_finished_script") and hasattr(self, "_last_finished_target"):
+            script_name = self._last_finished_script
+            target = self._last_finished_target
+            status = self._last_finished_status
+            sucesso = "SUCESSO" in status.upper()
+
+            if tray:
+                # Se for uma execução única (apenas 1 no total), notifica com detalhes
+                if self._lote_total == 1:
+                    title = f"SARCC - {script_name} Concluído" if sucesso else f"SARCC - {script_name} Falhou"
+                    msg = f"Alvo: {target}\nStatus: {status}"
+                    icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
+                    tray.showMessage(title, msg, icon, 10000)
+                # Se for lote, acumula e notifica no final
+                else:
+                    # Notifica cada execução separadamente (como você pediu)
+                    title = f"SARCC - {script_name}"
+                    msg = f"Alvo: {target} | {status}"
+                    icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
+                    tray.showMessage(title, msg, icon, 5000)
+
+        # Verifica se o lote geral acabou
+        if self._lote_total > 0 and self._lote_concluidos >= self._lote_total:
+            if tray and self._lote_total > 1:
+                # Aviso final do lote (só se for mais de 1)
+                msg = f"{self._lote_sucessos} Sucesso(s) e {self._lote_falhas} Falha(s)."
+                icon = QSystemTrayIcon.MessageIcon.Warning if self._lote_falhas > 0 else QSystemTrayIcon.MessageIcon.Information
+                tray.showMessage("SARCC - Lote Finalizado", msg, icon, 10000)
+
+            # Reseta contadores
             self._lote_total = 0
             self._lote_concluidos = 0
             self._lote_sucessos = 0
             self._lote_falhas = 0
+            self._last_finished_script = None
+            self._last_finished_target = None
+            self._last_finished_status = None
 
     def update_status_finish(self, target_pc, status, json_data, item_target, item_status, item_resume, item_fim):
         json_data = json_data if isinstance(json_data, dict) else {}
@@ -1078,6 +1107,12 @@ class ExecutionView(BaseView):
             self._lote_sucessos += 1
         else:
             self._lote_falhas += 1
+
+        # Guarda os dados para a notificação detalhada
+        self._last_finished_script = json_data.get("Script", "Ação Remota")
+        self._last_finished_target = target_pc
+        self._last_finished_status = json_data.get("StatusFinal", str(status).upper())
+
         self._verificar_fim_do_lote()
 
     def update_status_error(self, target_pc, error_msg, item_target, item_status, item_resume, item_fim):
@@ -1116,4 +1151,10 @@ class ExecutionView(BaseView):
         # Parte 3: Contadores de Notificação (NOVO)
         self._lote_concluidos += 1
         self._lote_falhas += 1
+
+        # Guarda os dados para a notificação detalhada
+        self._last_finished_script = "Erro Crítico"
+        self._last_finished_target = target_pc
+        self._last_finished_status = "ERRO FATAL"
+
         self._verificar_fim_do_lote()
