@@ -1,18 +1,16 @@
 <#
 .SYNOPSIS
-    Expurgo completo de sessões: encerra desconectadas + ativas com idle alto.
+    Expurgo de Sessões (WinRM Compatível)
+    Encerra sessões desconectadas e ativas com idle alto de forma segura.
 #>
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 try { $OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $ErrorActionPreference = 'Stop'
-
-# ============================================
-# CONFIGURAÇÃO — EDITE AQUI
-# ============================================
+# AJUSTE O TEMPO DESEJADO
 $IdleThresholdMinutes = 30
-$DryRun               = $false
-$EncerrarDisc         = $true
-$EncerrarIdle         = $true
+$DryRun = $false
+$EncerrarDisc = $true
+$EncerrarIdle = $true
 
 $UsuariosProtegidos = @(
     "Administrator", "Administrador",
@@ -20,10 +18,9 @@ $UsuariosProtegidos = @(
     "adm.michael", "adm.valdemir", "adm.marcos",
     "welber.santos", "bruno.alves3", "marcos.vinycius"
 )
-# ============================================
 
 $LogData = @{
-    Script         = "Expurgo de Sessões (Completo)"
+    Script         = "Expurgo de Sessões (WinRM)"
     Inicio         = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     Computador     = $env:COMPUTERNAME
     StatusFinal    = "SUCESSO"
@@ -43,11 +40,9 @@ function Get-SessionIdleMinutes {
                                    -Filter "SessionId=$SessionId" `
                                    -ErrorAction Stop |
                    Select-Object -First 1
-
         if ($null -eq $session -or $null -eq $session.SessionIdleTime) {
             return $null
         }
-
         $idleSeconds = [double]$session.SessionIdleTime / 10000000.0
         return [math]::Round($idleSeconds / 60.0, 1)
     } catch {
@@ -55,10 +50,23 @@ function Get-SessionIdleMinutes {
     }
 }
 
+# A MÁGICA: Usa WMI para forçar o logoff, que funciona via WinRM
+function Encerrar-SessaoRemota {
+    param([int]$SessionId)
+    try {
+        $session = Get-CimInstance -ClassName Win32_LogonSession -Filter "LogonId=$SessionId" -ErrorAction Stop
+        if ($session) {
+            $session | Invoke-CimMethod -MethodName Logoff -ErrorAction Stop | Out-Null
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    }
+}
+
 try {
-    $LogData.Detalhes += "[1/4] Modo: $($LogData.Modo)"
-    $LogData.Detalhes += "[1/4] Threshold idle: $IdleThresholdMinutes min"
-    $LogData.Detalhes += "[2/4] Enumerando sessões (quser)..."
+    $LogData.Detalhes += "[1/4] Modo: $($LogData.Modo) | Threshold: $IdleThresholdMinutes min"
 
     $quserRaw = @(& quser.exe 2>&1)
     if (-not $quserRaw -or $quserRaw.Count -le 1) {
@@ -87,10 +95,6 @@ try {
                 $state = "Disc"
             } elseif ($linhaLimpa -match '\b(Active|Ativo)\b') {
                 $state = "Active"
-            } elseif ($linhaLimpa -match '\b(Listen|Ouvindo|Conn)\b') {
-                $state = "Listen"
-            } elseif ($linhaLimpa -match '\b(Services|Serviços)\b') {
-                $state = "Services"
             }
 
             $sessoes += [PSCustomObject]@{
@@ -101,7 +105,7 @@ try {
         }
 
         $LogData.Detalhes += "      -> $($sessoes.Count) sessão(ões) encontrada(s)."
-        $LogData.Detalhes += "[3/4] Processando logoff..."
+        $LogData.Detalhes += "[2/4] Processando logoff..."
 
         foreach ($sessao in $sessoes) {
             if ($sessao.State -notin @("Disc", "Active")) {
@@ -109,7 +113,6 @@ try {
                 $LogData.Ignoradas++
                 continue
             }
-
             if ($UsuariosProtegidos -contains $sessao.Username) {
                 $LogData.Detalhes += "      SKIP [$($sessao.Username)] id=$($sessao.SessionId) — usuário protegido"
                 $LogData.Ignoradas++
@@ -118,21 +121,13 @@ try {
 
             if ($sessao.State -eq "Disc" -and $EncerrarDisc) {
                 if ($DryRun) {
-                    $LogData.Detalhes += "      DRYRUN [DISC] [$($sessao.Username)] id=$($sessao.SessionId) — logoff NÃO executado"
+                    $LogData.Detalhes += "      DRYRUN [DISC] [$($sessao.Username)] id=$($sessao.SessionId)"
                 } else {
-                    try {
-                        & logoff.exe $sessao.SessionId 2>&1 | Out-Null
-                        Start-Sleep -Milliseconds 500
-                        $stillThere = @(& quser.exe 2>&1) | Select-String "\b$($sessao.SessionId)\b"
-                        if ($stillThere) {
-                            $LogData.Detalhes += "      PARCIAL [DISC] [$($sessao.Username)] id=$($sessao.SessionId) — comando enviado, mas sessão persiste"
-                            $LogData.Erros++
-                        } else {
-                            $LogData.Detalhes += "      LOGOFF [DISC] [$($sessao.Username)] id=$($sessao.SessionId)"
-                            $LogData.EncerradasDisc++
-                        }
-                    } catch {
-                        $LogData.Detalhes += "      FALHA [DISC] [$($sessao.Username)] id=$($sessao.SessionId) — $($_.Exception.Message)"
+                    if (Encerrar-SessaoRemota -SessionId $sessao.SessionId) {
+                        $LogData.Detalhes += "      LOGOFF [DISC] [$($sessao.Username)] id=$($sessao.SessionId)"
+                        $LogData.EncerradasDisc++
+                    } else {
+                        $LogData.Detalhes += "      FALHA [DISC] [$($sessao.Username)] id=$($sessao.SessionId)"
                         $LogData.Erros++
                     }
                 }
@@ -142,32 +137,31 @@ try {
             if ($sessao.State -eq "Active" -and $EncerrarIdle) {
                 $idleMinutes = Get-SessionIdleMinutes -SessionId $sessao.SessionId
                 if ($null -eq $idleMinutes) {
-                    $LogData.Detalhes += "      SKIP [ACTIVE] [$($sessao.Username)] id=$($sessao.SessionId) — idle time indisponível"
+                    $LogData.Detalhes += "      SKIP [ACTIVE] [$($sessao.Username)] id=$($sessao.SessionId) — idle indisponível"
                     $LogData.Ignoradas++
                     continue
                 }
 
                 if ($idleMinutes -ge $IdleThresholdMinutes) {
                     if ($DryRun) {
-                        $LogData.Detalhes += "      DRYRUN [IDLE] [$($sessao.Username)] id=$($sessao.SessionId) — idle $idleMinutes min (>= $IdleThresholdMinutes). Logoff NÃO executado"
+                        $LogData.Detalhes += "      DRYRUN [IDLE] [$($sessao.Username)] id=$($sessao.SessionId) — idle $idleMinutes min"
                     } else {
-                        try {
-                            & logoff.exe $sessao.SessionId 2>&1 | Out-Null
+                        if (Encerrar-SessaoRemota -SessionId $sessao.SessionId) {
                             $LogData.Detalhes += "      LOGOFF [IDLE] [$($sessao.Username)] id=$($sessao.SessionId) — idle $idleMinutes min"
                             $LogData.EncerradasIdle++
-                        } catch {
-                            $LogData.Detalhes += "      FALHA [IDLE] [$($sessao.Username)] id=$($sessao.SessionId) — $($_.Exception.Message)"
+                        } else {
+                            $LogData.Detalhes += "      FALHA [IDLE] [$($sessao.Username)] id=$($sessao.SessionId)"
                             $LogData.Erros++
                         }
                     }
                 } else {
-                    $LogData.Detalhes += "      KEEP [ACTIVE] [$($sessao.Username)] id=$($sessao.SessionId) — idle $idleMinutes min (< $IdleThresholdMinutes)"
+                    $LogData.Detalhes += "      KEEP [ACTIVE] [$($sessao.Username)] id=$($sessao.SessionId) — idle $idleMinutes min"
                     $LogData.Ignoradas++
                 }
             }
         }
 
-        $LogData.Detalhes += "[4/4] Resumo:"
+        $LogData.Detalhes += "[3/4] Resumo:"
         $LogData.Detalhes += "      -> Disc encerradas  : $($LogData.EncerradasDisc)"
         $LogData.Detalhes += "      -> Idle encerradas  : $($LogData.EncerradasIdle)"
         $LogData.Detalhes += "      -> Ignoradas        : $($LogData.Ignoradas)"
@@ -187,7 +181,6 @@ try {
 } catch {
     $LogData.StatusFinal = "ERRO FATAL"
     $LogData.Mensagem = "Falha crítica: $($_.Exception.Message)"
-    $LogData.Detalhes += "ERRO: $($_.Exception.Message)"
 } finally {
     $LogData.Fim = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     $LogData | ConvertTo-Json -Depth 4 -Compress | Write-Output

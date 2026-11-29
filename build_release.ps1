@@ -118,6 +118,7 @@ $pyArgs = @(
     "--icon", "logo.ico",
     "--add-data", "logo.ico;.",
     "--add-data", "logo.png;.",
+    "--add-data", "CHANGELOG.md;.",
     "--add-data", "core/scripts;core/scripts",
     "--add-data", "gui/theme;gui/theme",
     "main.py"
@@ -139,7 +140,7 @@ New-Item -ItemType Directory -Path "$ReleaseFolder\data" -Force | Out-Null
 Copy-Item -Path "$PSScriptRoot\dist\$ExeName.exe" -Destination "$ReleaseFolder\$ExeName.exe" -Force
 
 # Copia dependencias externas e scripts para garantir funcionamento 100% portatil
-foreach ($file in @("logo.ico", "logo.png", "vncviewer.exe", "options.vnc")) {
+foreach ($file in @("logo.ico", "logo.png", "vncviewer.exe", "options.vnc", "CHANGELOG.md")) {
     if (Test-Path "$PSScriptRoot\$file") {
         Copy-Item -Path "$PSScriptRoot\$file" -Destination "$ReleaseFolder\$file" -Force
     }

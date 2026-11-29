@@ -590,9 +590,9 @@ class HistoryView(QWidget):
             QMessageBox.warning(self, "Aviso", "Marque o checkbox de pelo menos uma linha para exportar.")
             return
 
-        conteudo_final = self.audit_service.generate_audit_report(ids)
-
+        # Se for apenas 1 registro, mantém o comportamento de salvar um único arquivo direto
         if len(ids) == 1:
+            conteudo_final = self.audit_service.generate_audit_report(ids)
             row = self.repo.get_by_id(ids[0])
             if row:
                 data_bruta, pc, script = row[0], row[1], row[2]
@@ -600,15 +600,86 @@ class HistoryView(QWidget):
                 default_filename = f"{sanitize_filename(raw_name)}.txt"
             else:
                 default_filename = "Relatorio_SARCC.txt"
+
+            file_path, _ = QFileDialog.getSaveFileName(self, "Salvar Relatório", default_filename, "Text Files (*.txt)")
+            if file_path:
+                with open(file_path, "w", encoding="utf-8") as f:
+                    f.write(conteudo_final)
+                QMessageBox.information(self, "Sucesso", "Relatório de Auditoria salvo!")
+            return
+
+        # Se for mais de 1, pergunta ao usuário qual formato deseja
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Formato de Exportação")
+        dialog.setText(f"Você selecionou {len(ids)} registros.\nComo deseja exportar os relatórios?")
+        dialog.setIcon(QMessageBox.Icon.Question)
+
+        # Textos encurtados para caber perfeitamente no botão do Windows
+        dialog.addButton("Lote (Único)", QMessageBox.ButtonRole.AcceptRole)
+        btn_separado = dialog.addButton("Separados", QMessageBox.ButtonRole.ActionRole)
+        btn_cancel = dialog.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+
+        dialog.exec()
+        clicked = dialog.clickedButton()
+
+        if clicked == btn_cancel or clicked is None:
+            return
+        elif clicked == btn_separado:
+            self._exportar_separado(ids)
         else:
+            # Exportação em Lote (Lógica antiga)
+            conteudo_final = self.audit_service.generate_audit_report(ids)
             agora_safe = datetime.now().strftime("%Y%m%d_%H%M")
             default_filename = f"Lote_{len(ids)}_Registros_{agora_safe}.txt"
 
-        file_path, _ = QFileDialog.getSaveFileName(self, "Salvar Relatório", default_filename, "Text Files (*.txt)")
-        if file_path:
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(conteudo_final)
-            QMessageBox.information(self, "Sucesso", "Relatório de Auditoria salvo!")
+            file_path, _ = QFileDialog.getSaveFileName(self, "Salvar Relatório em Lote", default_filename, "Text Files (*.txt)")
+            if file_path:
+                with open(file_path, "w", encoding="utf-8") as f:
+                    f.write(conteudo_final)
+                QMessageBox.information(self, "Sucesso", "Relatório em Lote salvo!")
+
+    def _exportar_separado(self, ids):
+        """Exporta cada log selecionado em um arquivo .txt individual."""
+        pasta_destino = QFileDialog.getExistingDirectory(self, "Selecione a Pasta de Destino para os Relatórios Separados")
+        if not pasta_destino:
+            return
+
+        import os
+        exportados = 0
+        falhas = 0
+
+        for log_id in ids:
+            try:
+                row = self.repo.get_by_id(log_id)
+                if not row:
+                    continue
+
+                conteudo = self.audit_service.generate_audit_report([log_id])
+                data_bruta, pc, script = row[0], row[1], row[2]
+
+                # Cria um nome de arquivo seguro e único
+                raw_name = f"{pc}_{str(data_bruta)[:19]}_{script}".replace(" ", "_")
+                filename = f"{sanitize_filename(raw_name)}.txt"
+                file_path = os.path.join(pasta_destino, filename)
+
+                with open(file_path, "w", encoding="utf-8") as f:
+                    f.write(conteudo)
+                exportados += 1
+            except Exception as e:
+                from core.logger import get_logger
+                get_logger(__name__).error(f"Falha ao exportar log {log_id}: {e}", exc_info=True)
+                falhas += 1
+
+        if falhas > 0:
+            QMessageBox.warning(
+                self, "Exportação Concluída com Avisos",
+                f"{exportados} relatório(s) exportado(s) com sucesso.\n{falhas} relatório(s) falharam."
+            )
+        else:
+            QMessageBox.information(
+                self, "Sucesso",
+                f"{exportados} relatório(s) individual(is) exportado(s) para:\n{pasta_destino}"
+            )
 
     def show_details(self, json_string):
         dialog = JsonDetailDialog(json_string, self)
