@@ -1,5 +1,13 @@
 # Histórico de Versões (Changelog) — SARCC Enterprise
 
+## [v3.3.0] — 2026-11-29
+### 🔔 Notificações Nativas, Exportação Separada e Correções de Scripts
+
+* **Notificação de Lote Finalizado (`ExecutionView` / `MainWindow`):** Implementado o `QSystemTrayIcon` para notificar o técnico via Windows (System Tray) quando todas as tarefas de um lote terminarem, informando a quantidade de sucessos e falhas.
+* **Exportação Flexível (`HistoryView`):** Ao selecionar múltiplos logs, o usuário agora pode escolher entre exportar um único arquivo consolidado (Lote) ou gerar um arquivo `.txt` separado para cada execução.
+* **Correção do Script de Expurgo Remoto:** O script `Expurgo de Sessões` foi reescrito para usar `WMI (Invoke-CimMethod)` em vez de `logoff.exe`. Isso garante que o encerramento de sessões funcione corretamente via WinRM (Session 0), resolvendo as falhas reportadas em execuções remotas.
+* **Padronização de UI:** Ajustes visuais no diálogo de exportação em lote para evitar o corte de texto nos botões.
+
 ## [v3.2.0] — 2026-11-27
 ### 🎨 Sprint de UI/UX, Refinamento de Gráficos e Atalhos
 
