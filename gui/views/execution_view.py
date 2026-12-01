@@ -441,15 +441,17 @@ class ExecutionView(BaseView):
 
         table_layout.addLayout(header_lote)
 
-        self.table = StandardTable(0, 6)
-        self.table.setHorizontalHeaderLabels(["Computador Alvo", "Operação", "Início", "Fim", "Status Atual", "Resumo da Execução"])
+        self.table = StandardTable(0, 7)
+        self.table.setHorizontalHeaderLabels(["Computador Alvo", "Operação", "Início", "Fim", "Status Atual", "Resumo da Execução", "Ações"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setColumnWidth(0, 140)
         self.table.setColumnWidth(1, 150)
         self.table.setColumnWidth(2, 70)
         self.table.setColumnWidth(3, 70)
         self.table.setColumnWidth(4, 110)
+        self.table.setColumnWidth(6, 100)
         self.table.setWordWrap(True)
         self.table.itemSelectionChanged.connect(self.refresh_console)
         table_layout.addWidget(self.table)
@@ -913,7 +915,7 @@ class ExecutionView(BaseView):
             self.table.setItem(row_position, 4, item_status)
             self.table.setItem(row_position, 5, item_resume)
 
-            self.queue_manager.add_task(
+            task_id = self.queue_manager.add_task(
                 target_pc=target,
                 script_name=nome_tarefa,
                 script_content=script_content,
@@ -925,8 +927,30 @@ class ExecutionView(BaseView):
                 on_error=lambda t, e, tgt=item_target, st=item_status, rs=item_resume, fi=item_fim: self.update_status_error(t, e, tgt, st, rs, fi)
             )
 
+            item_target.setData(Qt.ItemDataRole.UserRole + 1, task_id)
+
+            btn_cancel = ActionButton("⛔ Cancelar", variant="danger")
+            btn_cancel.setFixedHeight(24)
+            btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_cancel.clicked.connect(lambda checked, tid=task_id: self.cancel_task(tid))
+            self.table.setCellWidget(row_position, 6, btn_cancel)
+
         self.table.setSortingEnabled(True)
         self.refresh_console()
+
+    def cancel_task(self, task_id):
+        """Sinaliza para o TaskQueueManager que a tarefa deve ser cancelada."""
+        reply = QMessageBox.question(
+            self, "Cancelar Tarefa",
+            "Deseja realmente cancelar esta execução?\n\n"
+            "O processo remoto poderá ser abortado no alvo.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            if self.queue_manager.cancel_task(task_id):
+                QMessageBox.information(self, "Cancelado", "A tarefa foi sinalizada para cancelamento.")
+            else:
+                QMessageBox.warning(self, "Aviso", "Tarefa não encontrada ou já finalizada.")
 
     def update_status_start(self, target_pc, item_status, item_resume, item_inicio):
         try:

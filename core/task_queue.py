@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import threading
+import uuid
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -21,18 +22,39 @@ class WorkerSignals(QObject):
     error = pyqtSignal(str, str)
 
 
+def _encode_b64(value: str) -> str:
+    return b64.b64encode((value or "").encode("utf-8")).decode("ascii").replace("\n", "")
+
+
+def _inject_placeholders(script_content: str, credentials: dict | None, script_b64: str | None) -> str:
+    rendered = script_content
+    if credentials and isinstance(credentials, dict):
+        replacements = {
+            "[[ADMIN_USER]]": _encode_b64(credentials.get("user", "")),
+            "[[ADMIN_PASS]]": _encode_b64(credentials.get("pass", "")),
+            "[[VNC_PASS]]": _encode_b64(credentials.get("vnc_pass", "")),
+        }
+        for token, encoded in replacements.items():
+            rendered = rendered.replace(token, encoded)
+
+    if script_b64:
+        rendered = rendered.replace("{{script_b64}}", script_b64)
+
+    return rendered
+
+
 class TaskWorker(threading.Thread):
     GENERIC_PARSE_MSG = "A execução ocorreu, mas não foi possível ler o pacote de dados formatados."
 
-    def __init__(self, task_queue, db_manager):
+    def __init__(self, task_queue, db_manager, active_tasks):
         super().__init__()
         self.task_queue = task_queue
         self.db = db_manager
+        self.active_tasks = active_tasks
         self.daemon = True
 
     @classmethod
     def _extract_error_message(cls, json_data: dict, raw_data: str) -> str:
-        """Extrai a mensagem de erro mais detalhada disponível no retorno."""
         if isinstance(json_data, dict):
             msg = json_data.get("Mensagem")
             detalhes = json_data.get("Detalhes")
@@ -62,35 +84,50 @@ class TaskWorker(threading.Thread):
                 self.task_queue.task_done()
                 break
 
-            # Desempacotando a tupla corretamente com o timeout e o signals (R06)
-            target_pc, script_name, script_content, module_name, credentials, script_b64, signals, timeout_seconds = task
+            (
+                task_id,
+                target_pc,
+                script_name,
+                script_content,
+                module_name,
+                credentials,
+                script_b64,
+                signals,
+                timeout_seconds,
+            ) = task
+
             conn = RemoteConnectionManager()
             executor = os.environ.get("USERNAME", "Desconhecido")
-
-            # Injeção Base64 Segura (Credenciais)
-            if credentials and isinstance(credentials, dict):
-                def _b64(s: str) -> str:
-                    return b64.b64encode((s or "").encode("utf-8")).decode("ascii").replace("\n", "")
-
-                user_b64 = _b64(credentials.get("user", ""))
-                pass_b64 = _b64(credentials.get("pass", ""))
-                vnc_b64 = _b64(credentials.get("vnc_pass", ""))
-
-                script_content = script_content.replace("[[ADMIN_USER]]", user_b64)
-                script_content = script_content.replace("[[ADMIN_PASS]]", pass_b64)
-                script_content = script_content.replace("[[VNC_PASS]]", vnc_b64)
-
-            # Injeção Base64 de Scripts Grandes (Bypass do WinError 206)
-            if script_b64:
-                script_content = script_content.replace("{{script_b64}}", script_b64)
+            prepared_script = _inject_placeholders(script_content, credentials, script_b64)
+            script_content = None
+            credentials = None
+            script_b64 = None
 
             signals.started.emit(target_pc)
+            self.active_tasks[task_id] = {"cancelled": False, "process": None}
+
+            def on_process_started(proc, tid=task_id):
+                if tid in self.active_tasks:
+                    self.active_tasks[tid]["process"] = proc
 
             try:
-                # --- NOVO: Sobrescreve o timeout se o script tiver a diretiva # @timeout: ---
-                timeout_final = extract_script_timeout(script_content, default_timeout=timeout_seconds)
+                timeout_final = extract_script_timeout(prepared_script, default_timeout=timeout_seconds)
+                res = conn.execute_script(
+                    target_pc,
+                    prepared_script,
+                    timeout_seconds=timeout_final,
+                    on_process_started=on_process_started,
+                )
 
-                res = conn.execute_script(target_pc, script_content, timeout_seconds=timeout_final)
+                if self.active_tasks.get(task_id, {}).get("cancelled"):
+                    status = "Cancelado"
+                    raw_data = "Cancelado pelo usuário."
+                    self.db.save_execution(
+                        target_pc, script_name, status, raw_data, technician=executor, module=module_name
+                    )
+                    signals.error.emit(target_pc, "Execução cancelada.")
+                    continue
+
                 status = res.get("status", "Pendente")
                 json_data = res.get("json_data", {})
                 if not isinstance(json_data, dict):
@@ -101,8 +138,7 @@ class TaskWorker(threading.Thread):
                     status = str(json_data["StatusFinal"])
 
                 self.db.save_execution(
-                    target_pc, script_name, status, raw_data,
-                    technician=executor, module=module_name
+                    target_pc, script_name, status, raw_data, technician=executor, module=module_name
                 )
 
                 if status.upper() in ["SUCESSO", "ALERTA", "ALERTA/ERRO"]:
@@ -115,11 +151,12 @@ class TaskWorker(threading.Thread):
                 log.error(f"Worker falhou em '{script_name}' → {target_pc}: {e}", exc_info=True)
                 error_json = json.dumps({"Erro": str(e), "StatusFinal": "ERRO FATAL"})
                 self.db.save_execution(
-                    target_pc, script_name, "ERRO FATAL", error_json,
-                    technician=executor, module=module_name
+                    target_pc, script_name, "ERRO FATAL", error_json, technician=executor, module=module_name
                 )
                 signals.error.emit(target_pc, str(e))
             finally:
+                prepared_script = None
+                self.active_tasks.pop(task_id, None)
                 self.task_queue.task_done()
 
 
@@ -127,15 +164,27 @@ class TaskQueueManager:
     def __init__(self, max_threads: int = None, db_manager: DatabaseManager = None):
         self.task_queue = queue.Queue()
         self.db = db_manager or DatabaseManager()
+        self.active_tasks = {}
         threads_count = max_threads if (max_threads and max_threads >= 1) else get_max_threads(default=10)
         self.workers = []
         for _ in range(threads_count):
-            worker = TaskWorker(self.task_queue, self.db)
+            worker = TaskWorker(self.task_queue, self.db, self.active_tasks)
             worker.start()
             self.workers.append(worker)
 
-    def add_task(self, target_pc, script_name, script_content, module_name="Execução Remota",
-                 credentials=None, script_b64=None, on_start=None, on_finish=None, on_error=None, timeout_seconds: int = 300):
+    def add_task(
+        self,
+        target_pc,
+        script_name,
+        script_content,
+        module_name="Execução Remota",
+        credentials=None,
+        script_b64=None,
+        on_start=None,
+        on_finish=None,
+        on_error=None,
+        timeout_seconds: int = 300,
+    ):
         signals = WorkerSignals()
         if on_start:
             signals.started.connect(on_start)
@@ -144,8 +193,31 @@ class TaskQueueManager:
         if on_error:
             signals.error.connect(on_error)
 
-        # Adiciona o signals e o timeout na tupla da fila
-        self.task_queue.put((target_pc, script_name, script_content, module_name, credentials, script_b64, signals, timeout_seconds))
+        task_id = str(uuid.uuid4())
+        self.task_queue.put(
+            (
+                task_id,
+                target_pc,
+                script_name,
+                script_content,
+                module_name,
+                credentials,
+                script_b64,
+                signals,
+                timeout_seconds,
+            )
+        )
+        return task_id
+
+    def cancel_task(self, task_id: str):
+        """Sinaliza para o worker que a tarefa deve ser cancelada."""
+        if task_id in self.active_tasks:
+            self.active_tasks[task_id]["cancelled"] = True
+            proc = self.active_tasks[task_id].get("process")
+            if proc and proc.poll() is None:
+                proc.terminate()
+            return True
+        return False
 
     def shutdown(self, timeout: float = 2.0):
         log.info(f"TaskQueueManager: encerrando {len(self.workers)} worker(s)...")

@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.config import get_max_threads
+from core.credential_store import CredentialStore
 from core.logger import get_logger
 from core.resources import resource_path
 from core.task_queue import TaskQueueManager
@@ -43,7 +44,6 @@ class MainWindow(QMainWindow):
 
         self._credentials_cache = None
         try:
-            from core.credential_store import CredentialStore
             saved = CredentialStore.load()
             if saved:
                 self._credentials_cache = {
@@ -115,12 +115,13 @@ class MainWindow(QMainWindow):
         self.btn_scripts = QPushButton("Gestor de Scripts")
         self.btn_history = QPushButton("Histórico de Logs")
         self.btn_bi = QPushButton("Painel de Indicadores")
+        self.btn_settings = QPushButton("Configurações")
         self.btn_help = QPushButton("Sobre & Documentação")
 
         self.menu_buttons = [
             self.btn_dashboard, self.btn_shell, self.btn_sysman,
             self.btn_execution, self.btn_software, self.btn_scheduler,
-            self.btn_scripts, self.btn_history, self.btn_bi, self.btn_help
+            self.btn_scripts, self.btn_history, self.btn_bi, self.btn_settings, self.btn_help
         ]
 
         for btn in self.menu_buttons:
@@ -135,7 +136,6 @@ class MainWindow(QMainWindow):
         self.btn_clear_creds.setObjectName("MenuBtn")
         self.btn_clear_creds.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        from core.credential_store import CredentialStore
         self.btn_clear_creds.setToolTip(
             "Limpa a senha salva em memória e no disco.\n"
             f"Arquivo: {CredentialStore.location()}"
@@ -193,7 +193,6 @@ class MainWindow(QMainWindow):
         self.set_active_menu(0)
 
     def _on_clear_creds_clicked(self):
-        from core.credential_store import CredentialStore
         had_memory = self._credentials_cache is not None
         had_disk = CredentialStore.exists()
 

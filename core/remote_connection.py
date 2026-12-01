@@ -10,7 +10,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from core.logger import get_logger
 
@@ -57,7 +57,6 @@ class RemoteConnectionManager:
             s.close()
 
     def ping_host(self, host: str, timeout_ms: int = 500) -> bool:
-        """Verifica resposta ICMP (Ping) em um único host."""
         target = str(host or "").strip()
         if not target:
             return False
@@ -74,11 +73,6 @@ class RemoteConnectionManager:
             return False
 
     def probe_host(self, target_pc: str, port_timeout: float = 0.8) -> Dict[str, Any]:
-        """
-        Sonda em paralelo WinRM (5985) e SMB/WMI (445) com timeout curto.
-        Só executa Ping caso ambas as portas estejam fechadas, evitando falso negativo
-        quando o ICMP está bloqueado no firewall mas o gerenciamento está ativo.
-        """
         host = str(target_pc or "").strip()
         if not host:
             return {"reachable": False, "winrm_open": False, "smb_open": False, "ping_ok": False, "reason": "Alvo vazio."}
@@ -121,7 +115,8 @@ class RemoteConnectionManager:
             "reason": reason
         }
 
-    def execute_script(self, target_pc: str, script_content: str, timeout_seconds: int = 300) -> Dict[str, Any]:
+    def execute_script(self, target_pc: str, script_content: str, timeout_seconds: int = 300,
+                       on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
         start_time = time.time()
         resolved_target = resolve_target_hostname(target_pc) or str(target_pc or "").strip()
 
@@ -135,7 +130,7 @@ class RemoteConnectionManager:
         ]
 
         if is_local:
-            result = self._run_local(script_seguro, timeout_seconds=timeout_seconds)
+            result = self._run_local(script_seguro, timeout_seconds=timeout_seconds, on_process_started=on_process_started)
         else:
             probe = self.probe_host(resolved_target, port_timeout=0.8)
             if not probe["reachable"]:
@@ -148,22 +143,24 @@ class RemoteConnectionManager:
 
             if probe["winrm_open"]:
                 try:
-                    result = self._run_native_remoting(resolved_target, script_seguro, timeout_seconds=timeout_seconds)
+                    result = self._run_native_remoting(resolved_target, script_seguro, timeout_seconds=timeout_seconds, on_process_started=on_process_started)
                 except Exception as e_native:
-                    result = self._run_wmi(resolved_target, script_seguro, str(e_native), timeout_seconds=timeout_seconds)
+                    result = self._run_wmi(resolved_target, script_seguro, str(e_native), timeout_seconds=timeout_seconds, on_process_started=on_process_started)
             else:
                 result = self._run_wmi(
                     resolved_target,
                     script_seguro,
                     "A porta WinRM (5985) está fechada/bloqueada pelo Firewall.",
-                    timeout_seconds=timeout_seconds
+                    timeout_seconds=timeout_seconds,
+                    on_process_started=on_process_started
                 )
 
         elapsed = time.time() - start_time
         result["log_saida"] += f"\n\n[⏱️ Tempo de Execução da Conexão: {elapsed:.2f} segundos]"
         return result
 
-    def _run_local(self, script_content: str, timeout_seconds: int = 300) -> Dict[str, Any]:
+    def _run_local(self, script_content: str, timeout_seconds: int = 300,
+                   on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
         local_dir = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp"), "SARCC_Cache")
         os.makedirs(local_dir, exist_ok=True)
         script_id = uuid.uuid4().hex[:8]
@@ -173,33 +170,39 @@ class RemoteConnectionManager:
             with open(local_script, "w", encoding="utf-8-sig") as f:
                 f.write(script_content)
 
+            proc = subprocess.Popen(
+                [
+                    "powershell.exe", "-ExecutionPolicy", "Bypass",
+                    "-NoProfile", "-NonInteractive", "-File", local_script
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            if on_process_started:
+                on_process_started(proc)
+
             try:
-                result = subprocess.run(
-                    [
-                        "powershell.exe", "-ExecutionPolicy", "Bypass",
-                        "-NoProfile", "-NonInteractive", "-File", local_script
-                    ],
-                    capture_output=True, text=False, creationflags=subprocess.CREATE_NO_WINDOW,
-                    timeout=timeout_seconds
+                stdout, stderr = proc.communicate(timeout=timeout_seconds)
+                return self._process_output(
+                    self._smart_decode(stdout),
+                    self._smart_decode(stderr),
+                    proc.returncode
                 )
             except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
                 return {
                     "status": "Erro Fatal",
                     "log_saida": f"Tempo limite de execução local excedido ({timeout_seconds}s). O processo foi abortado.",
                     "json_data": {}
                 }
-            return self._process_output(
-                self._smart_decode(result.stdout),
-                self._smart_decode(result.stderr),
-                result.returncode
-            )
         finally:
             try:
                 os.remove(local_script)
             except OSError as e:
                 log.debug(f"Falha ao remover script local temporário: {e}")
 
-    def _run_native_remoting(self, target_pc: str, script_content: str, timeout_seconds: int = 300) -> Dict[str, Any]:
+    def _run_native_remoting(self, target_pc: str, script_content: str, timeout_seconds: int = 300,
+                             on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
         b64_script = base64.b64encode(script_content.encode("utf-8")).decode("utf-8")
 
         local_dir = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp"), "SARCC_Cache")
@@ -213,7 +216,6 @@ class RemoteConnectionManager:
             $b64 = "{b64_script}"
             $DecodedScript = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b64))
             $ScriptBlock = [scriptblock]::Create($DecodedScript)
-
             $opt = New-PSSessionOption -SkipCACheck -SkipCNCheck -SkipRevocationCheck
             Invoke-Command -ComputerName '{target_pc}' -SessionOption $opt -ScriptBlock $ScriptBlock
         }} catch {{
@@ -226,36 +228,42 @@ class RemoteConnectionManager:
             with open(local_wrapper, "w", encoding="utf-8") as f:
                 f.write(ps_wrapper)
 
+            proc = subprocess.Popen(
+                [
+                    "powershell.exe", "-ExecutionPolicy", "Bypass",
+                    "-NoProfile", "-NonInteractive", "-File", local_wrapper
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            if on_process_started:
+                on_process_started(proc)
+
             try:
-                result = subprocess.run(
-                    [
-                        "powershell.exe", "-ExecutionPolicy", "Bypass",
-                        "-NoProfile", "-NonInteractive", "-File", local_wrapper
-                    ],
-                    capture_output=True, text=False, creationflags=subprocess.CREATE_NO_WINDOW,
-                    timeout=timeout_seconds
-                )
+                stdout, stderr = proc.communicate(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
                 return {
                     "status": "Erro Fatal",
                     "log_saida": f"Tempo limite do WinRM excedido ({timeout_seconds}s). O comando pode estar travado no alvo.",
                     "json_data": {}
                 }
 
-            out = self._smart_decode(result.stdout)
-            err = self._smart_decode(result.stderr)
+            out = self._smart_decode(stdout)
+            err = self._smart_decode(stderr)
 
-            if "SARCC_WINRM_ERROR" in out or result.returncode != 0:
+            if "SARCC_WINRM_ERROR" in out or proc.returncode != 0:
                 raise Exception(out.replace("SARCC_WINRM_ERROR: ", "").strip() if out else err)
 
-            return self._process_output(out, err, result.returncode)
+            return self._process_output(out, err, proc.returncode)
         finally:
             try:
                 os.remove(local_wrapper)
             except OSError as e:
                 log.debug(f"Falha ao remover wrapper WinRM temporário: {e}")
 
-    def _run_wmi(self, target_pc: str, script_content: str, previous_error: str, timeout_seconds: int = 300) -> Dict[str, Any]:
+    def _run_wmi(self, target_pc: str, script_content: str, previous_error: str, timeout_seconds: int = 300,
+                 on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
         b64_script = base64.b64encode(script_content.encode("utf-8")).decode("utf-8")
 
         local_dir = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp"), "SARCC_Cache")
@@ -272,19 +280,14 @@ class RemoteConnectionManager:
         $ErrorActionPreference = 'Stop'
         try {{
             & cmd.exe /c "net use \\\\{target_pc}\\C$ /delete /y >nul 2>&1"
-
             $netUseOut = & cmd.exe /c "net use \\\\{target_pc}\\C$ 2>&1"
             if ($LASTEXITCODE -ne 0) {{ throw "Acesso Negado ou Disco C$ inacessível via SMB (445)." }}
-
             $b64 = "{b64_script}"
             $DecodedScript = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b64))
             $WmiRunner = "try {{ & {{ $DecodedScript }} | Out-File '{remote_json}' -Encoding UTF8 -Force }} catch {{ `$_.Exception.Message | Out-File '{remote_json}' -Encoding UTF8 -Force }}; Remove-Item `$PSCommandPath -Force -ErrorAction SilentlyContinue"
-
             [IO.File]::WriteAllText('{unc_ps1}', $WmiRunner, [System.Text.Encoding]::UTF8)
-
             $cmd = "powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -NoProfile -File {remote_ps1}"
             Invoke-WmiMethod -Path "Win32_Process" -Name "Create" -ArgumentList $cmd -ComputerName '{target_pc}' | Out-Null
-
             $timeout = 28800
             $elapsed = 0
             $result = ""
@@ -301,12 +304,9 @@ class RemoteConnectionManager:
                 Start-Sleep -Seconds 1
                 $elapsed++
             }}
-
             & cmd.exe /c "net use \\\\{target_pc}\\C$ /delete /y >nul 2>&1"
-
             if ($result) {{ Write-Output $result }}
             else {{ throw "WMI demorou mais de 8 Horas para responder. A execucao pode ter travado ou ainda esta rodando no alvo." }}
-
         }} catch {{
             $errMsg = $_.Exception.Message
             & cmd.exe /c "net use \\\\{target_pc}\\C$ /delete /y >nul 2>&1"
@@ -319,26 +319,31 @@ class RemoteConnectionManager:
             with open(local_wrapper, "w", encoding="utf-8") as f:
                 f.write(wmi_wrapper)
 
+            proc = subprocess.Popen(
+                [
+                    "powershell.exe", "-ExecutionPolicy", "Bypass",
+                    "-NoProfile", "-NonInteractive", "-File", local_wrapper
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            if on_process_started:
+                on_process_started(proc)
+
             try:
-                result = subprocess.run(
-                    [
-                        "powershell.exe", "-ExecutionPolicy", "Bypass",
-                        "-NoProfile", "-NonInteractive", "-File", local_wrapper
-                    ],
-                    capture_output=True, text=False, creationflags=subprocess.CREATE_NO_WINDOW,
-                    timeout=timeout_seconds
-                )
+                stdout, stderr = proc.communicate(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
                 return {
                     "status": "Erro Fatal",
                     "log_saida": f"Tempo limite do WMI excedido ({timeout_seconds}s). O comando pode estar travado no alvo.",
                     "json_data": {}
                 }
 
-            out = self._smart_decode(result.stdout)
-            err = self._smart_decode(result.stderr)
+            out = self._smart_decode(stdout)
+            err = self._smart_decode(stderr)
 
-            if "SARCC_WINRM_ERROR" in out or "SARCC_WMI_ERROR" in out or result.returncode != 0:
+            if "SARCC_WINRM_ERROR" in out or "SARCC_WMI_ERROR" in out or proc.returncode != 0:
                 raise Exception(out.replace("SARCC_WMI_ERROR: ", "").strip() if out else err)
 
             return self._process_output(out, "", 0)
@@ -401,7 +406,6 @@ class RemoteConnectionManager:
 
     @staticmethod
     def _get_search_dirs() -> List[str]:
-        """Retorna os diretórios base do SARCC (suporta execução via código-fonte e via PyInstaller .exe)."""
         dirs = []
         if getattr(sys, "frozen", False):
             dirs.append(os.path.dirname(sys.executable))
@@ -414,7 +418,6 @@ class RemoteConnectionManager:
         return list(dict.fromkeys(dirs))
 
     def localizar_vnc_viewer(self) -> Optional[str]:
-        """Localiza o executável do VNC Viewer nos diretórios portáteis do SARCC ou instalações padrão."""
         candidates = []
         for d in self._get_search_dirs():
             candidates.append(os.path.join(d, "vncviewer.exe"))
@@ -433,7 +436,6 @@ class RemoteConnectionManager:
         return shutil.which("vncviewer")
 
     def localizar_anydesk(self) -> Optional[str]:
-        """Localiza o executável do AnyDesk nos diretórios portáteis, Program Files ou PATH."""
         candidates = []
         for d in self._get_search_dirs():
             candidates.append(os.path.join(d, "AnyDesk.exe"))
@@ -452,7 +454,6 @@ class RemoteConnectionManager:
         return shutil.which("anydesk")
 
     def abrir_acesso_remoto(self, ip_alvo: str):
-        """Inicia a sessão do UltraVNC Viewer apontando para o IP/Host alvo."""
         viewer_path = self.localizar_vnc_viewer()
         if not viewer_path:
             raise FileNotFoundError(
@@ -473,7 +474,6 @@ class RemoteConnectionManager:
             raise RuntimeError(f"Falha ao iniciar o processo do VNC: {str(e)}")
 
     def abrir_anydesk(self, alvo: str):
-        """Inicia o AnyDesk apontando para o ID ou Hostname alvo."""
         anydesk_path = self.localizar_anydesk()
         if not anydesk_path:
             raise FileNotFoundError(

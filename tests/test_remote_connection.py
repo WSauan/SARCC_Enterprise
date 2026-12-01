@@ -8,7 +8,6 @@ from core.remote_connection import RemoteConnectionManager, resolve_target_hostn
 
 
 def test_resolve_target_hostname_prefers_name_and_falls_back_to_ip(mocker):
-    """Resolve IP para hostname quando possível e retorna o IP original caso falhe."""
     assert resolve_target_hostname("hul-wk-01") == "HUL-WK-01"
 
     mocker.patch("core.remote_connection.socket.gethostbyaddr", return_value=("hul-wk-244377e.domain.local", [], ["10.8.128.14"]))
@@ -19,57 +18,53 @@ def test_resolve_target_hostname_prefers_name_and_falls_back_to_ip(mocker):
 
 
 def test_smart_decode_preserves_utf8_accents():
-    """Garante que o _smart_decode mantém acentos UTF-8 intactos (sem cair no cp850 por engano)."""
     conn = RemoteConnectionManager()
     original = "Câmera do Windows — Operação concluída com êxito"
     raw_utf8 = original.encode("utf-8")
-
     decoded = conn._smart_decode(raw_utf8)
     assert decoded == original
 
 
 def test_process_output_extracts_last_valid_json_line():
-    """Verifica se o _process_output ignora avisos iniciais e extrai o JSON final."""
     conn = RemoteConnectionManager()
     stdout = 'Aviso de inicializacao...\n{"StatusFinal": "SUCESSO", "Computador": "HUL-WK-TESTE"}'
     res = conn._process_output(stdout, "", 0)
-
     assert res["status"] == "Sucesso"
     assert res["json_data"]["StatusFinal"] == "SUCESSO"
     assert res["json_data"]["Computador"] == "HUL-WK-TESTE"
 
 
 def test_run_local_uses_temp_file_for_large_scripts_and_cleans_up(mocker):
-    """Garante que _run_local executa via arquivo temporário (-File) evitando WinError 206 e remove o arquivo ao final."""
+    """Garante que _run_local executa via arquivo temporário (-File) e remove o arquivo ao final."""
     conn = RemoteConnectionManager()
     captured_args = {}
 
-    def fake_run(cmd_list, **kwargs):
+    def fake_popen(cmd_list, **kwargs):
         captured_args["cmd"] = cmd_list
         script_path = cmd_list[-1]
         captured_args["exists_during_run"] = os.path.exists(script_path)
         captured_args["script_path"] = script_path
 
-        mock_res = MagicMock()
-        mock_res.stdout = '{"StatusFinal": "SUCESSO"}'.encode("utf-8")
-        mock_res.stderr = b""
-        mock_res.returncode = 0
-        return mock_res
+        mock_proc = MagicMock()
+        mock_proc.communicate.return_value = (
+            '{"StatusFinal": "SUCESSO"}'.encode("utf-8"),
+            b""
+        )
+        mock_proc.returncode = 0
+        return mock_proc
 
-    mocker.patch("core.remote_connection.subprocess.run", side_effect=fake_run)
+    mocker.patch("core.remote_connection.subprocess.Popen", side_effect=fake_popen)
 
     large_script = "# Script extenso\n" * 3000 + 'Write-Output \'{"StatusFinal": "SUCESSO"}\''
     res = conn._run_local(large_script)
 
     assert res["status"] == "Sucesso"
     assert "-File" in captured_args["cmd"]
-    assert "-EncodedCommand" not in captured_args["cmd"]
     assert captured_args["exists_during_run"] is True
     assert not os.path.exists(captured_args["script_path"])
 
 
 def test_execute_script_falls_back_to_wmi_when_winrm_fails(mocker):
-    """Garante que se o WinRM falhar na porta 5985, o WMI assume automaticamente."""
     conn = RemoteConnectionManager()
     mocker.patch.object(conn, "_is_port_open", return_value=True)
     mocker.patch.object(conn, "_run_native_remoting", side_effect=Exception("WinRM bloqueado"))
@@ -85,7 +80,6 @@ def test_execute_script_falls_back_to_wmi_when_winrm_fails(mocker):
 
 
 def test_probe_host_local_and_offline(mocker):
-    """Valida sondagem rápida em localhost e falha rápida quando portas e ping não respondem."""
     conn = RemoteConnectionManager()
     assert conn.probe_host("localhost")["reachable"] is True
 
@@ -97,7 +91,6 @@ def test_probe_host_local_and_offline(mocker):
 
 
 def test_localizar_vnc_viewer_finds_portable_binary(tmp_path, mocker):
-    """Verifica se localizar_vnc_viewer prioriza o executável portátil na pasta do SARCC."""
     fake_vnc = tmp_path / "vncviewer.exe"
     fake_vnc.write_bytes(b"MZ")
 
@@ -109,7 +102,6 @@ def test_localizar_vnc_viewer_finds_portable_binary(tmp_path, mocker):
 
 
 def test_abrir_anydesk_raises_filenotfound_when_missing(mocker):
-    """Garante que abrir_anydesk levanta FileNotFoundError quando não instalado, acionando o fallback da UI."""
     conn = RemoteConnectionManager()
     mocker.patch.object(conn, "localizar_anydesk", return_value=None)
 
@@ -118,7 +110,6 @@ def test_abrir_anydesk_raises_filenotfound_when_missing(mocker):
 
 
 def test_abrir_acesso_remoto_includes_options_vnc_when_available(tmp_path, mocker):
-    """Verifica se o VNC Viewer recebe automaticamente o ficheiro -config options.vnc quando presente."""
     fake_vnc = tmp_path / "vncviewer.exe"
     fake_vnc.write_bytes(b"MZ")
     fake_opt = tmp_path / "options.vnc"

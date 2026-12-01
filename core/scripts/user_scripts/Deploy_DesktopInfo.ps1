@@ -186,9 +186,12 @@ try {
     $LogData.Detalhes += "ERRO: $($_.Exception.Message)"
     $LogData.Detalhes += "EXCEÇÃO: $($_.ScriptStackTrace)"
 } finally {
+    $AdminPass = $null
+    $secPass = $null
+    $cred = $null
     if ($driveCreated) {
         try { Remove-PSDrive -Name $DriveLetter -Force -ErrorAction SilentlyContinue } catch { }
-        try { & cmd.exe /c "net use $ShareServerPath /delete /y >nul 2>&1" } catch { }
+        try { & cmd.exe /c "net use `"$ShareServerPath`" /delete /y >nul 2>&1" } catch { }
     }
     $LogData.Fim = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     $LogData | ConvertTo-Json -Depth 3 -Compress | Write-Output
