@@ -40,7 +40,7 @@
     "user_scripts/Deploy_DesktopInfo.ps1": "ec5421f19f225688fd4d72d22338511d663a5f9f5fb3fc4c33eb7247559b5b9e",
     "user_scripts/Deploy_GLPI_Agent.ps1": "1159114bd7a0421ed7b760af29bb502f9c4505d38ef0645b57f9bd8a7af2d121",
     "user_scripts/Deploy_UltraVNC_Server.ps1": "0b246b463c0c9f227723893f74d4d23151cc4359a8521f07657ee8de2011cdc3",
-    "user_scripts/Deploy_Zabbix.ps1": "77915a1002877996220cc4d8c6619df3d386838f401c17d8ea8ca449aef23a68",
+    "user_scripts/Deploy_Zabbix.ps1": "16c71e6605b9068b961435811c05cfa862a401b40afd1f2c4f0681942161596c",
     "user_scripts/Expurgo completo de sess\u00f5es - x tempo.ps1": "76e19a215e384f808c483ca8882284c33efefdea209596285e0460f1d4580012",
     "user_scripts/Expurgo de Sess\u00f5es.ps1": "db432e0194c1aa7713c51b8111ac75670de736afb6361b5530dc775565fcdc73",
     "user_scripts/For\u00e7ar Atualiza\u00e7\u00e3o de GPO (gpupdate).ps1": "f9ba939bd186ec7f00772036cd0d2eaac2d839583cf557128534e892d2d5e289",
