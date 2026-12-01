@@ -1,5 +1,17 @@
 # Histórico de Versões (Changelog) — SARCC Enterprise
 
+## [4.0.0] - 2026-12-01
+
+### Adicionado
+- **Filtro por Agente Instalado (`ExecutionView`):** verificação remota paralela para **Zabbix Agent 2**, **GLPI Agent**, **UltraVNC Server** e **DesktopInfo** (caminhos x64/x86 e diretório dedicado), permitindo manter apenas hosts sem o agente (antes de deploy) ou apenas hosts que já possuem o agente.
+- **Edição de Tarefas Agendadas (`SchedulerView`):** carregamento de tarefas existentes da tabela para edição direta de gatilho e parâmetros, com controle de cancelamento de edição (`✖ Cancelar Edição`) e limpeza automática de estado ao salvar.
+- **Testes Automatizados:** suíte dedicada para validação do filtro de presença de agentes (`tests/test_agent_presence_worker.py`) e do estado de edição no agendador (`tests/test_scheduler_editing_state.py`).
+
+### Melhorado e Corrigido
+- **Resiliência de Conexão Remota (`RemoteConnectionManager`):** substituição de chamadas externas via `cmd.exe /c "net use"` no wrapper WMI/SMB por `New-PSDrive`/`Remove-PSDrive` nativos e validação rigorosa na leitura de payloads JSON.
+- **Persistência SQLite (`DatabaseManager`):** adição de *retry* automático com *backoff* para erros transitórios de bloqueio (`database is locked` / `busy`) durante gravações de execuções em lote.
+- **Segurança e Higiene de Credenciais:** limpeza explícita de `$AdminUser` e variáveis sensíveis no bloco `finally` dos scripts PowerShell de deploy.
+
 ## [v3.5.0] — 2026-12-01
 ### 🎨 Design System e Padronização Global de UI
 
