@@ -267,6 +267,67 @@ class BatchPingWorker(QThread):
         self.finished.emit(online, offline)
 
 
+class AgentPresenceWorker(QThread):
+    finished = pyqtSignal(list, list, str, bool)
+
+    AGENT_PROBES = {
+        "Zabbix Agent 2": (
+            "if (Get-Service -Name 'Zabbix Agent 2' -ErrorAction SilentlyContinue) { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\Program Files\\Zabbix Agent 2\\zabbix_agent2.exe') { 'INSTALLED' } "
+            "else { 'MISSING' }"
+        ),
+        "GLPI Agent": (
+            "if (Get-Service -Name 'glpi-agent' -ErrorAction SilentlyContinue) { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\Program Files\\GLPI-Agent\\glpi-agent.bat') { 'INSTALLED' } "
+            "else { 'MISSING' }"
+        ),
+        "UltraVNC Server": (
+            "if (Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue) { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\Program Files\\uvnc bvba\\UltraVNC\\winvnc.exe') { 'INSTALLED' } "
+            "else { 'MISSING' }"
+        ),
+        "DesktopInfo": (
+            "if (Test-Path 'C:\\DesktopInfo\\DesktopInfo64.exe') { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\DesktopInfo\\DesktopInfo.exe') { 'INSTALLED' } "
+            "else { 'MISSING' }"
+        ),
+    }
+
+    def __init__(self, targets: list[str], agent_name: str, keep_missing: bool = True):
+        super().__init__()
+        self.targets = targets
+        self.agent_name = agent_name
+        self.keep_missing = keep_missing
+
+    def _has_agent(self, conn: RemoteConnectionManager, host: str) -> bool:
+        probe_cmd = self.AGENT_PROBES.get(self.agent_name)
+        if not probe_cmd:
+            return False
+        res = conn.execute_script(host, probe_cmd, timeout_seconds=25)
+        out = str(res.get("log_saida") or "").upper()
+        return "INSTALLED" in out
+
+    def run(self):
+        conn = RemoteConnectionManager()
+        kept: list[str] = []
+        skipped: list[str] = []
+
+        def _evaluate(host: str) -> tuple[str, bool]:
+            installed = self._has_agent(conn, host)
+            should_keep = (not installed) if self.keep_missing else installed
+            return host, should_keep
+
+        workers = min(12, max(2, len(self.targets)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for host, should_keep in pool.map(_evaluate, self.targets):
+                if should_keep:
+                    kept.append(host)
+                else:
+                    skipped.append(host)
+
+        self.finished.emit(kept, skipped, self.agent_name, self.keep_missing)
+
+
 class ExecutionView(BaseView):
     def _get_credentials(self):
         cached = getattr(self.main_window, "get_cached_credentials", None)
@@ -340,6 +401,10 @@ class ExecutionView(BaseView):
         self.btn_filter_online.setToolTip("Testa os alvos em paralelo e mantém apenas os que respondem na rede")
         self.btn_filter_online.clicked.connect(self.filter_online_targets)
 
+        self.btn_filter_agent = ActionButton("🛡️ Filtrar por Agente", variant="warning")
+        self.btn_filter_agent.setToolTip("Verifica remotamente se o agente está instalado para manter ou excluir hosts")
+        self.btn_filter_agent.clicked.connect(self.filter_targets_by_agent)
+
         self.btn_import_targets = ActionButton("📂 Importar Lista (.txt)", variant="info")
         self.btn_import_targets.clicked.connect(self.import_targets_from_file)
 
@@ -350,6 +415,7 @@ class ExecutionView(BaseView):
         target_layout.addWidget(self.target_input, stretch=1)
         target_layout.addWidget(self.btn_discover_targets)
         target_layout.addWidget(self.btn_filter_online)
+        target_layout.addWidget(self.btn_filter_agent)
         target_layout.addWidget(self.btn_import_targets)
         target_layout.addWidget(self.btn_clear_targets)
 
@@ -635,7 +701,74 @@ class ExecutionView(BaseView):
                 self,
                 "Filtro de Conectividade Concluído",
                 f"Todos os {len(online)} alvo(s) estão acessíveis na rede."
-            )
+        )
+
+    def filter_targets_by_agent(self):
+        """Filtra a lista de alvos verificando remotamente a presença de um agente."""
+        targets = self.get_targets()
+        if not targets:
+            return
+
+        agentes = [
+            "Zabbix Agent 2",
+            "GLPI Agent",
+            "UltraVNC Server",
+            "DesktopInfo",
+        ]
+        agente, ok_a = QInputDialog.getItem(
+            self,
+            "Filtrar por Agente",
+            "Selecione o agente ou ferramenta para verificar nos alvos:",
+            agentes,
+            0,
+            False,
+        )
+        if not ok_a or not agente:
+            return
+
+        criterios = [
+            "Manter apenas SEM o agente (ideal para deploy)",
+            "Manter apenas COM o agente instalado",
+        ]
+        criterio, ok_c = QInputDialog.getItem(
+            self,
+            "Critério do Filtro",
+            f"Como filtrar os hosts para '{agente}'?",
+            criterios,
+            0,
+            False,
+        )
+        if not ok_c or not criterio:
+            return
+
+        keep_missing = criterio.startswith("Manter apenas SEM")
+
+        self.btn_filter_agent.setEnabled(False)
+        self.btn_filter_agent.setText("⏳ Verificando...")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+
+        self._agent_filter_worker = AgentPresenceWorker(
+            targets=targets,
+            agent_name=agente,
+            keep_missing=keep_missing,
+        )
+        self._agent_filter_worker.finished.connect(self._on_agent_filter_finished)
+        self._agent_filter_worker.start()
+
+    def _on_agent_filter_finished(self, kept: list[str], skipped: list[str], agente: str, keep_missing: bool):
+        QApplication.restoreOverrideCursor()
+        self.btn_filter_agent.setEnabled(True)
+        self.btn_filter_agent.setText("🛡️ Filtrar por Agente")
+
+        self.target_input.setText(", ".join(kept))
+        modo_txt = "sem" if keep_missing else "com"
+        QMessageBox.information(
+            self,
+            "Filtro por Agente Concluído",
+            f"Agente: {agente}\n"
+            f"Mantidos ({modo_txt} agente): {len(kept)}\n"
+            f"Filtrados/removidos: {len(skipped)}",
+        )
 
     def import_targets_from_file(self):
         file_path, _ = QFileDialog.getOpenFileName(
