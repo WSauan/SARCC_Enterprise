@@ -279,37 +279,38 @@ class RemoteConnectionManager:
         wmi_wrapper = f"""
         $ErrorActionPreference = 'Stop'
         try {{
-            & cmd.exe /c "net use \\\\{target_pc}\\C$ /delete /y >nul 2>&1"
-            $netUseOut = & cmd.exe /c "net use \\\\{target_pc}\\C$ 2>&1"
-            if ($LASTEXITCODE -ne 0) {{ throw "Acesso Negado ou Disco C$ inacessível via SMB (445)." }}
-            $b64 = "{b64_script}"
-            $DecodedScript = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b64))
-            $WmiRunner = "try {{ & {{ $DecodedScript }} | Out-File '{remote_json}' -Encoding UTF8 -Force }} catch {{ `$_.Exception.Message | Out-File '{remote_json}' -Encoding UTF8 -Force }}; Remove-Item `$PSCommandPath -Force -ErrorAction SilentlyContinue"
-            [IO.File]::WriteAllText('{unc_ps1}', $WmiRunner, [System.Text.Encoding]::UTF8)
-            $cmd = "powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -NoProfile -File {remote_ps1}"
-            Invoke-WmiMethod -Path "Win32_Process" -Name "Create" -ArgumentList $cmd -ComputerName '{target_pc}' | Out-Null
-            $timeout = 28800
-            $elapsed = 0
-            $result = ""
-            while ($elapsed -lt $timeout) {{
-                if (Test-Path '{unc_json}') {{
-                    Start-Sleep -Milliseconds 500
-                    try {{
-                        $result = [IO.File]::ReadAllText('{unc_json}', [System.Text.Encoding]::UTF8)
-                        Remove-Item '{unc_json}' -Force -ErrorAction SilentlyContinue
-                        Remove-Item '{unc_ps1}' -Force -ErrorAction SilentlyContinue
-                        break
-                    }} catch {{ }}
+            $uncRoot = "\\\\{target_pc}\\C$"
+            $null = New-PSDrive -Name "SARCC_IPC" -PSProvider FileSystem -Root $uncRoot -ErrorAction Stop
+            try {{
+                $b64 = "{b64_script}"
+                $DecodedScript = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b64))
+                $WmiRunner = "try {{ & {{ $DecodedScript }} | Out-File '{remote_json}' -Encoding UTF8 -Force }} catch {{ `$_.Exception.Message | Out-File '{remote_json}' -Encoding UTF8 -Force }}; Remove-Item `$PSCommandPath -Force -ErrorAction SilentlyContinue"
+                [IO.File]::WriteAllText('{unc_ps1}', $WmiRunner, [System.Text.Encoding]::UTF8)
+                $cmd = "powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -NoProfile -File {remote_ps1}"
+                Invoke-WmiMethod -Path "Win32_Process" -Name "Create" -ArgumentList $cmd -ComputerName '{target_pc}' | Out-Null
+                $maxWait = [Math]::Max(30, [Math]::Min(28800, {int(timeout_seconds)}))
+                $elapsed = 0
+                $result = ""
+                while ($elapsed -lt $maxWait) {{
+                    if (Test-Path '{unc_json}') {{
+                        Start-Sleep -Milliseconds 500
+                        try {{
+                            $result = [IO.File]::ReadAllText('{unc_json}', [System.Text.Encoding]::UTF8)
+                            Remove-Item '{unc_json}' -Force -ErrorAction SilentlyContinue
+                            Remove-Item '{unc_ps1}' -Force -ErrorAction SilentlyContinue
+                            break
+                        }} catch {{ }}
+                    }}
+                    Start-Sleep -Seconds 1
+                    $elapsed++
                 }}
-                Start-Sleep -Seconds 1
-                $elapsed++
+                if ($result) {{ Write-Output $result }}
+                else {{ throw "Tempo limite aguardando retorno via WMI/SMB no alvo ({int(timeout_seconds)}s)." }}
+            }} finally {{
+                Remove-PSDrive -Name "SARCC_IPC" -Force -ErrorAction SilentlyContinue
             }}
-            & cmd.exe /c "net use \\\\{target_pc}\\C$ /delete /y >nul 2>&1"
-            if ($result) {{ Write-Output $result }}
-            else {{ throw "WMI demorou mais de 8 Horas para responder. A execucao pode ter travado ou ainda esta rodando no alvo." }}
         }} catch {{
             $errMsg = $_.Exception.Message
-            & cmd.exe /c "net use \\\\{target_pc}\\C$ /delete /y >nul 2>&1"
             Write-Output "SARCC_WMI_ERROR: $errMsg"
             exit 1
         }}
@@ -378,30 +379,39 @@ class RemoteConnectionManager:
             return raw_bytes.decode("cp850", errors="replace").strip()
 
     def _process_output(self, stdout: str, stderr: str, exit_code: int) -> Dict[str, Any]:
-        json_data = {}
+        json_data: Dict[str, Any] = {}
         full_log = (stdout + "\n" + stderr).strip()
+        json_found = False
 
         for line in reversed(full_log.splitlines()):
-            line = line.strip()
-            if line.startswith("{") and line.endswith("}"):
+            cleaned_line = line.strip()
+            if cleaned_line.startswith("{") and cleaned_line.endswith("}"):
                 try:
-                    json_data = json.loads(line)
-                    break
+                    parsed = json.loads(cleaned_line)
+                    if isinstance(parsed, dict):
+                        json_data = parsed
+                        json_found = True
+                        break
                 except json.JSONDecodeError:
                     continue
 
-        if not json_data:
+        if not json_found:
+            log.warning(
+                "Saída sem JSON estruturado válido (exit_code=%s). Preservando log bruto.",
+                exit_code,
+            )
             json_data = {
                 "Mensagem": "A execução ocorreu, mas não foi possível ler o pacote de dados formatados.",
                 "StatusFinal": "ERRO FATAL",
-                "Detalhes": [full_log]
+                "Detalhes": [full_log] if full_log else [],
             }
 
         json_data["log_bruto"] = full_log
+        final_status = "Sucesso" if (exit_code == 0 and json_found) else "Falha"
         return {
-            "status": "Sucesso" if exit_code == 0 else "Falha",
+            "status": final_status,
             "log_saida": full_log,
-            "json_data": json_data
+            "json_data": json_data,
         }
 
     @staticmethod
