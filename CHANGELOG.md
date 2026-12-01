@@ -1,5 +1,17 @@
 # Histórico de Versões (Changelog) — SARCC Enterprise
 
+## [v3.5.0] — 2026-12-01
+### 🎨 Design System e Padronização Global de UI
+
+* **Design System Centralizado (`gui/styles.py`):** Criação de um dicionário global de cores para facilitar a manutenção e garantir consistência visual em todo o aplicativo.
+* **Componentes Customizados (`gui/widgets/ui_components.py`):** Implementação das classes `ActionButton`, `SecondaryButton` e `StandardTable` para substituir os dezenas de `setStyleSheet` manuais espalhados pelas views.
+* **Padronização das Views:** Refatoração completa das 9 views (`Dashboard`, `DashboardBI`, `Execution`, `History`, `Scheduler`, `Scripts`, `Shell`, `Software`, `SystemManager`) para utilizar os novos componentes.
+* **Melhorias de Manutenibilidade:** Redução massiva de código duplicado de estilização, tornando o código da interface mais limpo, legível e focado na lógica de negócio.
+
+## [v3.4.0]
+
+* **Ajustes experimentais que acabaram sendo refeitos na versão 3.5.0** 
+
 ## [v3.3.0] — 2026-11-29
 ### 🔔 Notificações Nativas, Exportação Separada e Correções de Scripts
 
