@@ -34,7 +34,9 @@ class DatabaseManager:
 
         if not hasattr(self._local, "conn"):
             conn = sqlite3.connect(self.db_path, timeout=20.0, check_same_thread=False)
-            conn.execute('PRAGMA journal_mode=wal')
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA synchronous=NORMAL")
             self._local.conn = conn
 
         return self._local.conn
@@ -96,8 +98,9 @@ class DatabaseManager:
                 cursor = conn.cursor()
                 cursor.execute("DELETE FROM executions WHERE start_time < ?", (cutoff_date,))
                 conn.commit()
-        except Exception:
-            pass
+        except Exception as e:
+            from core.logger import get_logger
+            get_logger(__name__).warning(f"Falha na limpeza automática de execuções antigas: {e}")
 
     def get_all_scripts(self):
         with self.get_connection() as conn:

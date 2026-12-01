@@ -211,11 +211,20 @@ class TaskQueueManager:
 
     def cancel_task(self, task_id: str):
         """Sinaliza para o worker que a tarefa deve ser cancelada."""
-        if task_id in self.active_tasks:
-            self.active_tasks[task_id]["cancelled"] = True
-            proc = self.active_tasks[task_id].get("process")
+        task_info = self.active_tasks.get(task_id)
+        if task_info is not None:
+            task_info["cancelled"] = True
+            proc = task_info.get("process")
             if proc and proc.poll() is None:
-                proc.terminate()
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.5)
+                except Exception:
+                    try:
+                        if proc.poll() is None:
+                            proc.kill()
+                    except Exception as e:
+                        log.warning(f"Falha ao encerrar processo da tarefa {task_id}: {e}")
             return True
         return False
 

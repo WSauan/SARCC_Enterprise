@@ -130,7 +130,7 @@ class HostDiscoveryWorker(QThread):
         try:
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW
+                capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW
             )
             if self.is_cancelled:
                 return []
