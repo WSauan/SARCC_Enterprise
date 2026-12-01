@@ -1,8 +1,9 @@
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QComboBox, QCompleter, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QComboBox, QCompleter, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
 
 from gui.views.base_view import BaseView
 from gui.widgets.bi_charts import BarChartWidget, DonutChartWidget
+from gui.widgets.ui_components import ActionButton
 from infrastructure.repositories.execution_repository import ExecutionRepository
 
 
@@ -53,10 +54,8 @@ class DashboardBIView(BaseView):
 
         header_layout.addWidget(self.inp_target_filter)
 
-        self.btn_refresh = QPushButton("↻ Atualizar")
-        self.btn_refresh.setFixedHeight(32)
-        self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_refresh.setStyleSheet("background-color: #666; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        # DESIGN SYSTEM: ActionButton
+        self.btn_refresh = ActionButton("↻ Atualizar", variant="secondary")
         self.btn_refresh.clicked.connect(self.refresh_data)
         header_layout.addWidget(self.btn_refresh)
 

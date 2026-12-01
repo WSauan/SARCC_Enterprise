@@ -3,7 +3,6 @@ from pathlib import Path
 
 from PyQt6.QtCore import QDate, Qt, QTime
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDateEdit,
@@ -13,8 +12,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
-    QTableWidget,
     QTableWidgetItem,
     QTimeEdit,
     QVBoxLayout,
@@ -26,6 +23,7 @@ from core.ps_loader import PsTemplateError, load_ps_template
 from core.task_queue import TaskQueueManager
 from core.text_utils import fix_mojibake
 from gui.views.base_view import BaseView, read_text_file_safe
+from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 from infrastructure.repositories.script_repository import ScriptRepository
 
 
@@ -65,9 +63,7 @@ class SchedulerView(BaseView):
         self.cmb_scripts.setFixedHeight(32)
         row1.addWidget(self.cmb_scripts, stretch=3)
 
-        btn_reload = QPushButton("↻ Recarregar Biblioteca")
-        btn_reload.setFixedHeight(32)
-        btn_reload.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_reload = SecondaryButton("↻ Recarregar Biblioteca")
         btn_reload.clicked.connect(self.load_local_scripts)
         row1.addWidget(btn_reload)
         layout_schedule.addLayout(row1)
@@ -129,10 +125,7 @@ class SchedulerView(BaseView):
 
         row2.addStretch()
 
-        self.btn_schedule = QPushButton("⏱ Agendar Tarefa no Alvo")
-        self.btn_schedule.setFixedHeight(32)
-        self.btn_schedule.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_schedule.setStyleSheet("background-color: #1e8a5e; color: white; font-weight: bold; padding: 0 20px; border-radius: 4px;")
+        self.btn_schedule = ActionButton("⏱ Agendar Tarefa no Alvo", variant="success")
         self.btn_schedule.clicked.connect(self.schedule_task)
         row2.addWidget(self.btn_schedule)
 
@@ -144,25 +137,19 @@ class SchedulerView(BaseView):
         layout_manage.setContentsMargins(15, 20, 15, 15)
 
         btn_layout = QHBoxLayout()
-        self.btn_fetch = QPushButton("📋 Buscar Tarefas do Alvo")
-        self.btn_fetch.setFixedHeight(32)
-        self.btn_fetch.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_fetch.setStyleSheet("background-color: #2a7de1; color: white; font-weight: bold; padding: 0 20px; border-radius: 4px;")
+        self.btn_fetch = ActionButton("📋 Buscar Tarefas do Alvo", variant="primary")
         self.btn_fetch.clicked.connect(self.fetch_tasks)
         btn_layout.addWidget(self.btn_fetch)
 
-        self.btn_remove = QPushButton("🗑 Remover Tarefa Selecionada")
-        self.btn_remove.setFixedHeight(32)
-        self.btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_remove.setStyleSheet("background-color: #d9534f; color: white; font-weight: bold; padding: 0 20px; border-radius: 4px;")
+        self.btn_remove = ActionButton("🗑 Remover Tarefa Selecionada", variant="danger")
         self.btn_remove.clicked.connect(self.remove_task)
         btn_layout.addWidget(self.btn_remove)
 
         btn_layout.addStretch()
         layout_manage.addLayout(btn_layout)
 
-        # --- NOVA TABELA COM 7 COLUNAS ---
-        self.table = QTableWidget(0, 7)
+        # DESIGN SYSTEM: StandardTable
+        self.table = StandardTable(0, 7)
         self.table.setHorizontalHeaderLabels([
             "Nome da Tarefa", "Situação", "Status (Windows)", "Gatilho",
             "Última Execução", "Próxima Execução", "Ações"
@@ -174,17 +161,12 @@ class SchedulerView(BaseView):
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.verticalHeader().setVisible(False)
         layout_manage.addWidget(self.table)
 
         main_layout.addWidget(group_manage, stretch=1)
         self._toggle_trigger_options()
 
     def load_local_scripts(self):
-        """Carrega os scripts da Biblioteca SQLite (via ScriptRepository) e de pastas locais (.ps1)."""
         self.cmb_scripts.clear()
         found_names = set()
 
@@ -264,7 +246,6 @@ class SchedulerView(BaseView):
         self.load_local_scripts()
 
     def _resolve_selected_script(self) -> tuple[str | None, str | None]:
-        """Retorna (nome, conteudo) do script selecionado (seja do SQLite ou de ficheiro .ps1)."""
         item_data = self.cmb_scripts.currentData()
         if not item_data:
             return None, None
@@ -406,7 +387,6 @@ class SchedulerView(BaseView):
         )
 
     def toggle_task(self, task_name: str, action: str):
-        """Pausa ou retoma uma tarefa agendada no alvo."""
         target = self.inp_target.text().strip()
         if not target:
             return QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
@@ -462,18 +442,15 @@ class SchedulerView(BaseView):
             r = self.table.rowCount()
             self.table.insertRow(r)
 
-            # Coluna 0: Nome
             task_name = fix_mojibake(str(t.get("TaskName", "")))
             self.table.setItem(r, 0, QTableWidgetItem(task_name))
 
-            # Coluna 1: Situação (Ativa/Pausada)
             status_str = fix_mojibake(str(t.get("Status", "")))
             situacao = "Pausada" if "Disabled" in status_str else "Ativa"
             item_situacao = QTableWidgetItem(situacao)
             item_situacao.setForeground(Qt.GlobalColor.red if situacao == "Pausada" else Qt.GlobalColor.green)
             self.table.setItem(r, 1, item_situacao)
 
-            # Coluna 2: Status do Windows
             item_status = QTableWidgetItem(status_str)
             item_status.setForeground(
                 Qt.GlobalColor.green if status_str.lower() in ("ready", "pronto", "running", "em execução")
@@ -481,29 +458,23 @@ class SchedulerView(BaseView):
             )
             self.table.setItem(r, 2, item_status)
 
-            # Colunas 3, 4, 5
             self.table.setItem(r, 3, QTableWidgetItem(fix_mojibake(str(t.get("Trigger", "Desconhecido")))))
             self.table.setItem(r, 4, QTableWidgetItem(fix_mojibake(str(t.get("LastRun", "N/A")))))
             self.table.setItem(r, 5, QTableWidgetItem(fix_mojibake(str(t.get("NextRun", "N/A")))))
 
-            # Coluna 6: Ações (Pausar/Retomar)
             action_widget = QWidget()
             action_layout = QHBoxLayout(action_widget)
             action_layout.setContentsMargins(2, 2, 2, 2)
             action_layout.setSpacing(5)
 
             if situacao == "Ativa":
-                btn_pause = QPushButton("⏸ Pausar")
+                btn_pause = ActionButton("⏸ Pausar", variant="warning")
                 btn_pause.setFixedHeight(24)
-                btn_pause.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn_pause.setStyleSheet("background-color: #f0ad4e; color: black; font-weight: bold; padding: 0 10px; border-radius: 4px;")
                 btn_pause.clicked.connect(lambda checked, tn=task_name: self.toggle_task(tn, "Pause"))
                 action_layout.addWidget(btn_pause)
             else:
-                btn_resume = QPushButton("▶ Retomar")
+                btn_resume = ActionButton("▶ Retomar", variant="success")
                 btn_resume.setFixedHeight(24)
-                btn_resume.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn_resume.setStyleSheet("background-color: #1e8a5e; color: white; font-weight: bold; padding: 0 10px; border-radius: 4px;")
                 btn_resume.clicked.connect(lambda checked, tn=task_name: self.toggle_task(tn, "Resume"))
                 action_layout.addWidget(btn_resume)
 
