@@ -274,20 +274,24 @@ class AgentPresenceWorker(QThread):
         "Zabbix Agent 2": (
             "if (Get-Service -Name 'Zabbix Agent 2' -ErrorAction SilentlyContinue) { 'INSTALLED' } "
             "elseif (Test-Path 'C:\\Program Files\\Zabbix Agent 2\\zabbix_agent2.exe') { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\Program Files (x86)\\Zabbix Agent 2\\zabbix_agent2.exe') { 'INSTALLED' } "
             "else { 'MISSING' }"
         ),
         "GLPI Agent": (
             "if (Get-Service -Name 'glpi-agent' -ErrorAction SilentlyContinue) { 'INSTALLED' } "
             "elseif (Test-Path 'C:\\Program Files\\GLPI-Agent\\glpi-agent.bat') { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\Program Files (x86)\\GLPI-Agent\\glpi-agent.bat') { 'INSTALLED' } "
             "else { 'MISSING' }"
         ),
         "UltraVNC Server": (
             "if (Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue) { 'INSTALLED' } "
             "elseif (Test-Path 'C:\\Program Files\\uvnc bvba\\UltraVNC\\winvnc.exe') { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\Program Files (x86)\\uvnc bvba\\UltraVNC\\winvnc.exe') { 'INSTALLED' } "
             "else { 'MISSING' }"
         ),
         "DesktopInfo": (
-            "if (Test-Path 'C:\\DesktopInfo\\DesktopInfo64.exe') { 'INSTALLED' } "
+            "if (Test-Path 'C:\\Program Files\\DesktopInfo\\DesktopInfoHUL.exe') { 'INSTALLED' } "
+            "elseif (Test-Path 'C:\\DesktopInfo\\DesktopInfo64.exe') { 'INSTALLED' } "
             "elseif (Test-Path 'C:\\DesktopInfo\\DesktopInfo.exe') { 'INSTALLED' } "
             "else { 'MISSING' }"
         ),
