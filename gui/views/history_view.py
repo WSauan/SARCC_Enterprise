@@ -17,7 +17,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
@@ -29,6 +28,7 @@ from core.enums import ExecutionStatus
 from core.text_utils import fix_mojibake
 from domain.services.audit_service import AuditService, extract_json_from_result, format_duration
 from gui.views.base_view import sanitize_filename
+from gui.widgets.ui_components import ActionButton, SecondaryButton
 from infrastructure.repositories.execution_repository import ExecutionRepository
 
 
@@ -81,10 +81,7 @@ class JsonDetailDialog(QDialog):
 
         layout.addWidget(text_edit)
 
-        btn_close = QPushButton("Fechar")
-        btn_close.setFixedHeight(32)
-        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_close.setStyleSheet("background-color: #4a90e2; color: white; font-weight: bold; border-radius: 4px; padding: 0 20px;")
+        btn_close = ActionButton("Fechar", variant="primary")
         btn_close.clicked.connect(self.close)
 
         btn_layout = QHBoxLayout()
@@ -104,7 +101,7 @@ class HistoryView(QWidget):
         self.view_mode = "ativos"
         self.sort_col = 3
         self.sort_order = Qt.SortOrder.DescendingOrder
-        self._last_clicked_row = -1 # <--- NOVO: Variável para controlar o Shift+Click
+        self._last_clicked_row = -1
         self._setup_ui()
 
     def _setup_ui(self):
@@ -118,47 +115,30 @@ class HistoryView(QWidget):
         header_layout.addWidget(self.lbl_title)
         header_layout.addStretch()
 
-        self.btn_export = QPushButton("📄 Exportar Relatório")
-        self.btn_export.setFixedHeight(32)
-        self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export.setStyleSheet("background-color: #1e8a5e; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        # DESIGN SYSTEM: ActionButtons
+        self.btn_export = ActionButton("📄 Exportar Relatório", variant="success")
         self.btn_export.clicked.connect(self.exportar_txt)
         header_layout.addWidget(self.btn_export)
 
-        self.btn_batch_res = QPushButton("↩ Restaurar")
-        self.btn_batch_res.setFixedHeight(32)
-        self.btn_batch_res.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_batch_res.setStyleSheet("background-color: #2a7de1; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_batch_res = ActionButton("↩ Restaurar", variant="primary")
         self.btn_batch_res.clicked.connect(self.batch_restore)
         self.btn_batch_res.setVisible(False)
         header_layout.addWidget(self.btn_batch_res)
 
-        self.btn_batch_del = QPushButton("🗑️ Excluir Selecionados")
-        self.btn_batch_del.setFixedHeight(32)
-        self.btn_batch_del.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_batch_del.setStyleSheet("background-color: #d9534f; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_batch_del = ActionButton("🗑️ Excluir Selecionados", variant="danger")
         self.btn_batch_del.clicked.connect(self.batch_delete)
         header_layout.addWidget(self.btn_batch_del)
 
-        self.btn_empty_trash = QPushButton("💥 Esvaziar Lixeira")
-        self.btn_empty_trash.setFixedHeight(32)
-        self.btn_empty_trash.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_empty_trash.setStyleSheet("background-color: #000000; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px; border: 1px solid #d9534f;")
+        self.btn_empty_trash = ActionButton("💥 Esvaziar Lixeira", variant="danger")
         self.btn_empty_trash.clicked.connect(self.empty_trash)
         self.btn_empty_trash.setVisible(False)
         header_layout.addWidget(self.btn_empty_trash)
 
-        self.btn_toggle_view = QPushButton("🗑️ Ver Lixeira")
-        self.btn_toggle_view.setFixedHeight(32)
-        self.btn_toggle_view.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle_view.setStyleSheet("background-color: #f0ad4e; color: black; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_toggle_view = ActionButton("🗑️ Ver Lixeira", variant="warning")
         self.btn_toggle_view.clicked.connect(self.toggle_view)
         header_layout.addWidget(self.btn_toggle_view)
 
-        self.btn_refresh = QPushButton("↻ Atualizar")
-        self.btn_refresh.setFixedHeight(32)
-        self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_refresh.setStyleSheet("background-color: #666; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_refresh = SecondaryButton("↻ Atualizar")
         self.btn_refresh.clicked.connect(self.load_logs)
         header_layout.addWidget(self.btn_refresh)
 
@@ -309,7 +289,7 @@ class HistoryView(QWidget):
 
         self.tree.header().sectionClicked.connect(self.on_header_clicked)
         self.tree.itemDoubleClicked.connect(self.on_item_double_clicked)
-        self.tree.itemClicked.connect(self.on_item_clicked) # <--- NOVO: Intercepta o clique na linha
+        self.tree.itemClicked.connect(self.on_item_clicked)
         layout.addWidget(self.tree)
 
     def on_item_clicked(self, item, column):
@@ -569,10 +549,8 @@ class HistoryView(QWidget):
             action_layout = QHBoxLayout(action_widget)
             action_layout.setContentsMargins(2, 2, 2, 2)
 
-            btn_view = QPushButton("📄 JSON")
+            btn_view = ActionButton("📄 JSON", variant="primary")
             btn_view.setFixedHeight(24)
-            btn_view.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_view.setStyleSheet("background-color: #2a7de1; color: white; padding: 0 8px; font-weight: bold; border-radius: 4px;")
             btn_view.clicked.connect(lambda checked, js_str=result_data: self.show_details(js_str))
 
             action_layout.addWidget(btn_view)

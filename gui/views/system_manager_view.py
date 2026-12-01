@@ -18,8 +18,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
-    QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QTextEdit,
@@ -29,14 +27,15 @@ from PyQt6.QtWidgets import (
 
 from core.ps_loader import PsTemplateError, load_ps_template
 from core.remote_connection import RemoteConnectionManager
+from core.text_utils import fix_mojibake
 from gui.views.base_view import BaseView, sanitize_filename
-from gui.views.software_view import fix_mojibake
+from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 from infrastructure.repositories.execution_repository import ExecutionRepository
 
 REBOOT_EVENT_IDS = "41,6008,1074,6006,6009,1001"
 
 
-def export_qtable_to_csv(table: QTableWidget, file_path: str) -> int:
+def export_qtable_to_csv(table, file_path: str) -> int:
     """Exporta as linhas visíveis de um QTableWidget para CSV compatível com Excel (UTF-8 BOM + ';')."""
     headers = []
     for col in range(table.columnCount()):
@@ -118,7 +117,6 @@ def build_warranty_report_text(
 
 
 def safe_int(value, default: int = 0) -> int:
-    """Converte valores (incluindo None ou strings vazias) para int sem levantar exceção."""
     if value is None or value == "":
         return default
     try:
@@ -128,7 +126,6 @@ def safe_int(value, default: int = 0) -> int:
 
 
 def safe_float(value, default: float = 0.0) -> float:
-    """Converte valores (incluindo None ou strings com vírgula) para float com segurança."""
     if value is None or value == "":
         return default
     try:
@@ -138,7 +135,6 @@ def safe_float(value, default: float = 0.0) -> float:
 
 
 def normalize_service_status(raw_status) -> tuple[str, Qt.GlobalColor | None]:
-    """Padroniza o status do serviço do Windows (texto em EN/PT ou enum numérico WMI/ServiceController)."""
     s = fix_mojibake(str(raw_status or "")).strip()
     low = s.lower()
     if low in ("running", "4", "em execução", "em execucao"):
@@ -151,7 +147,6 @@ def normalize_service_status(raw_status) -> tuple[str, Qt.GlobalColor | None]:
 
 
 def normalize_printer_status(raw_status) -> tuple[str, Qt.GlobalColor | None]:
-    """Padroniza o status da impressora do Windows (Normal, Printing, Offline, Error)."""
     s = fix_mojibake(str(raw_status or "")).strip()
     low = s.lower()
     if low in ("normal", "0", "3", "idle", "pronta"):
@@ -168,8 +163,6 @@ def normalize_printer_status(raw_status) -> tuple[str, Qt.GlobalColor | None]:
 
 
 class EventDetailDialog(QDialog):
-    """Dialog para exibir detalhes completos de um evento."""
-
     def __init__(self, event_data, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Detalhes do Evento")
@@ -217,25 +210,13 @@ class EventDetailDialog(QDialog):
         layout.addWidget(txt_msg)
 
         btn_layout = QHBoxLayout()
-        btn_copy = QPushButton("📋 Copiar mensagem")
-        btn_copy.setFixedHeight(32)
-        btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_copy.setStyleSheet(
-            "padding: 0 15px; background-color: #5bc0de; color: black; "
-            "font-weight: bold; border-radius: 4px;"
-        )
+        btn_copy = SecondaryButton("📋 Copiar mensagem")
         btn_copy.clicked.connect(lambda: self._copy_to_clipboard(txt_msg.toPlainText()))
         btn_layout.addWidget(btn_copy)
 
         btn_layout.addStretch()
 
-        btn_close = QPushButton("Fechar")
-        btn_close.setFixedHeight(32)
-        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_close.setStyleSheet(
-            "padding: 0 20px; background-color: #4a90e2; color: white; "
-            "font-weight: bold; border-radius: 4px;"
-        )
+        btn_close = ActionButton("Fechar", variant="primary")
         btn_close.clicked.connect(self.close)
         btn_layout.addWidget(btn_close)
         layout.addLayout(btn_layout)
@@ -478,16 +459,10 @@ class SystemManagerView(BaseView):
         self.inp_search_proc.setStyleSheet("padding: 0 10px;")
         self.inp_search_proc.textChanged.connect(lambda text: self.filter_table(self.tbl_proc, text))
 
-        self.btn_load_proc = QPushButton("↻ Listar Processos")
-        self.btn_load_proc.setFixedHeight(32)
-        self.btn_load_proc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_proc.setStyleSheet("padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_load_proc = SecondaryButton("↻ Listar Processos")
         self.btn_load_proc.clicked.connect(lambda: self.run_worker("get_processes"))
 
-        self.btn_kill_proc = QPushButton("❌ Encerrar Processo Selecionado")
-        self.btn_kill_proc.setFixedHeight(32)
-        self.btn_kill_proc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_kill_proc.setStyleSheet("background-color: #d9534f; color: white; font-weight: bold; padding: 0 15px; border-radius: 4px;")
+        self.btn_kill_proc = ActionButton("❌ Encerrar Processo Selecionado", variant="danger")
         self.btn_kill_proc.clicked.connect(self.kill_process)
 
         proc_controls.addWidget(self.inp_search_proc, stretch=1)
@@ -495,13 +470,8 @@ class SystemManagerView(BaseView):
         proc_controls.addWidget(self.btn_kill_proc)
         proc_layout.addLayout(proc_controls)
 
-        self.tbl_proc = QTableWidget(0, 4)
+        self.tbl_proc = StandardTable(0, 4)
         self.tbl_proc.setHorizontalHeaderLabels(["PID", "Nome do Processo", "Memória (MB)", "CPU"])
-        self.tbl_proc.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.tbl_proc.horizontalHeader().setStretchLastSection(True)
-        self.tbl_proc.horizontalHeader().setSortIndicator(0, Qt.SortOrder.AscendingOrder)
-        self.tbl_proc.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_proc.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         proc_layout.addWidget(self.tbl_proc)
         self.tabs.addTab(self.tab_proc, "⚙️ Processos")
 
@@ -516,34 +486,19 @@ class SystemManagerView(BaseView):
         self.inp_search_svc.setStyleSheet("padding: 0 10px;")
         self.inp_search_svc.textChanged.connect(lambda text: self.filter_table(self.tbl_svc, text))
 
-        self.btn_load_svc = QPushButton("↻ Listar Serviços")
-        self.btn_load_svc.setFixedHeight(32)
-        self.btn_load_svc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_svc.setStyleSheet("padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_load_svc = SecondaryButton("↻ Listar Serviços")
         self.btn_load_svc.clicked.connect(lambda: self.run_worker("get_services"))
 
-        self.btn_start_svc = QPushButton("▶ Iniciar")
-        self.btn_start_svc.setFixedHeight(32)
-        self.btn_start_svc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_start_svc.setStyleSheet("background-color: #1e8a5e; color: white; font-weight: bold; padding: 0 15px; border-radius: 4px;")
+        self.btn_start_svc = ActionButton("▶ Iniciar", variant="success")
         self.btn_start_svc.clicked.connect(lambda: self.manage_service("Start"))
 
-        self.btn_stop_svc = QPushButton("⏹ Parar")
-        self.btn_stop_svc.setFixedHeight(32)
-        self.btn_stop_svc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_stop_svc.setStyleSheet("background-color: #d9534f; color: white; font-weight: bold; padding: 0 15px; border-radius: 4px;")
+        self.btn_stop_svc = ActionButton("⏹ Parar", variant="danger")
         self.btn_stop_svc.clicked.connect(lambda: self.manage_service("Stop"))
 
-        self.btn_restart_svc = QPushButton("↻ Reiniciar")
-        self.btn_restart_svc.setFixedHeight(32)
-        self.btn_restart_svc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_restart_svc.setStyleSheet("background-color: #f0ad4e; color: black; font-weight: bold; padding: 0 15px; border-radius: 4px;")
+        self.btn_restart_svc = ActionButton("↻ Reiniciar", variant="warning")
         self.btn_restart_svc.clicked.connect(lambda: self.manage_service("Restart"))
 
-        self.btn_export_svc = QPushButton("📄 Exportar CSV")
-        self.btn_export_svc.setFixedHeight(32)
-        self.btn_export_svc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export_svc.setStyleSheet("background-color: #17a2b8; color: white; font-weight: bold; padding: 0 14px; border-radius: 4px;")
+        self.btn_export_svc = ActionButton("📄 Exportar CSV", variant="info")
         self.btn_export_svc.clicked.connect(lambda: self._export_table_csv(self.tbl_svc, "Servicos"))
 
         svc_controls.addWidget(self.inp_search_svc, stretch=1)
@@ -554,13 +509,8 @@ class SystemManagerView(BaseView):
         svc_controls.addWidget(self.btn_export_svc)
         svc_layout.addLayout(svc_controls)
 
-        self.tbl_svc = QTableWidget(0, 3)
+        self.tbl_svc = StandardTable(0, 3)
         self.tbl_svc.setHorizontalHeaderLabels(["Nome", "Display Name", "Status"])
-        self.tbl_svc.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.tbl_svc.horizontalHeader().setStretchLastSection(True)
-        self.tbl_svc.horizontalHeader().setSortIndicator(0, Qt.SortOrder.AscendingOrder)
-        self.tbl_svc.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_svc.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         svc_layout.addWidget(self.tbl_svc)
         self.tabs.addTab(self.tab_svc, "🛠️ Serviços")
 
@@ -584,31 +534,19 @@ class SystemManagerView(BaseView):
         self.lbl_summary_status.setStyleSheet("color: #888; font-style: italic; font-size: 12px;")
         summary_header.addWidget(self.lbl_summary_status)
 
-        self.btn_refresh_summary = QPushButton("↻ Atualizar Resumo")
-        self.btn_refresh_summary.setFixedHeight(32)
+        self.btn_refresh_summary = ActionButton("↻ Atualizar Resumo", variant="primary")
         self.btn_refresh_summary.setMinimumWidth(160)
-        self.btn_refresh_summary.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_refresh_summary.setStyleSheet(
-            "padding: 0 15px; background-color: #2a7de1; color: white; "
-            "font-weight: bold; border-radius: 4px;"
-        )
         self.btn_refresh_summary.clicked.connect(self.load_critical_summary)
         summary_header.addWidget(self.btn_refresh_summary)
 
-        self.btn_warranty_report = QPushButton("📄 Laudo Garantia (.txt)")
-        self.btn_warranty_report.setFixedHeight(32)
-        self.btn_warranty_report.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_warranty_report = ActionButton("📄 Laudo Garantia (.txt)", variant="success")
         self.btn_warranty_report.setToolTip("Exporta laudo com Serial/BIOS, S.M.A.R.T. e eventos listados para garantia")
-        self.btn_warranty_report.setStyleSheet(
-            "padding: 0 14px; background-color: #1e8a5e; color: white; "
-            "font-weight: bold; border-radius: 4px;"
-        )
         self.btn_warranty_report.clicked.connect(self.export_warranty_report)
         summary_header.addWidget(self.btn_warranty_report)
 
         ev_layout.addLayout(summary_header)
 
-        self.tbl_summary = QTableWidget(0, 5)
+        self.tbl_summary = StandardTable(0, 5)
         self.tbl_summary.setHorizontalHeaderLabels(["Data/Hora", "Log", "Nível", "Fonte", "Resumo"])
         self.tbl_summary.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.tbl_summary.horizontalHeader().resizeSection(0, 110)
@@ -616,10 +554,7 @@ class SystemManagerView(BaseView):
         self.tbl_summary.horizontalHeader().resizeSection(2, 80)
         self.tbl_summary.horizontalHeader().resizeSection(3, 170)
         self.tbl_summary.horizontalHeader().setStretchLastSection(True)
-        self.tbl_summary.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_summary.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_summary.setWordWrap(False)
-        self.tbl_summary.verticalHeader().setVisible(False)
         self.tbl_summary.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tbl_summary.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tbl_summary.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -683,14 +618,8 @@ class SystemManagerView(BaseView):
         self.inp_search_ev.setStyleSheet("padding: 0 10px;")
         self.inp_search_ev.textChanged.connect(lambda text: self.filter_table(self.tbl_events, text))
 
-        self.btn_load_events = QPushButton("🔍 Buscar Eventos")
-        self.btn_load_events.setFixedHeight(32)
+        self.btn_load_events = ActionButton("🔍 Buscar Eventos", variant="primary")
         self.btn_load_events.setMinimumWidth(160)
-        self.btn_load_events.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_events.setStyleSheet(
-            "background-color: #2a7de1; color: white; font-weight: bold; "
-            "padding: 0 15px; border-radius: 4px;"
-        )
         self.btn_load_events.clicked.connect(lambda: self.run_worker("get_events"))
 
         ev_controls.addWidget(QLabel("Log:"))
@@ -711,7 +640,7 @@ class SystemManagerView(BaseView):
 
         self._toggle_event_date_range(self.cmb_ev_range.currentText())
 
-        self.tbl_events = QTableWidget(0, 5)
+        self.tbl_events = StandardTable(0, 5)
         self.tbl_events.setHorizontalHeaderLabels(["ID", "Data/Hora", "Nível", "Fonte", "Mensagem"])
         self.tbl_events.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.tbl_events.horizontalHeader().resizeSection(0, 60)
@@ -719,8 +648,6 @@ class SystemManagerView(BaseView):
         self.tbl_events.horizontalHeader().resizeSection(2, 80)
         self.tbl_events.horizontalHeader().resizeSection(3, 150)
         self.tbl_events.horizontalHeader().setStretchLastSection(True)
-        self.tbl_events.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_events.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_events.setWordWrap(True)
         self.tbl_events.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_events.cellDoubleClicked.connect(self._on_events_double_click)
@@ -739,65 +666,34 @@ class SystemManagerView(BaseView):
         self.inp_search_printers.setStyleSheet("padding: 0 10px;")
         self.inp_search_printers.textChanged.connect(lambda text: self.filter_table(self.tbl_printers, text))
 
-        self.btn_search_printers = QPushButton("🔎 Buscar Impressoras")
-        self.btn_search_printers.setFixedHeight(32)
-        self.btn_search_printers.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_search_printers = ActionButton("🔎 Buscar Impressoras", variant="success")
         self.btn_search_printers.setToolTip(
             "Força a atualização de GPO (gpupdate) na estação e atualiza a lista de impressoras (ex.: HUL-UFS)"
         )
-        self.btn_search_printers.setStyleSheet(
-            "background-color: #1e8a5e; color: white; font-weight: bold; padding: 0 15px; border-radius: 4px;"
-        )
         self.btn_search_printers.clicked.connect(lambda: self.run_worker("search_gpo_printers"))
 
-        self.btn_reset_gpo = QPushButton("🔧 Forçar Reinstalação de GPO")
-        self.btn_reset_gpo.setFixedHeight(32)
-        self.btn_reset_gpo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_gpo = ActionButton("🔧 Forçar Reinstalação de GPO", variant="danger")
         self.btn_reset_gpo.setToolTip(
             "Remove impressoras de rede antigas e força a reaplicação da GPO na sessão do usuário."
         )
-        self.btn_reset_gpo.setStyleSheet(
-            "background-color: #d9534f; color: white; font-weight: bold; padding: 0 15px; border-radius: 4px;"
-        )
         self.btn_reset_gpo.clicked.connect(self.reset_gpo_printers)
 
-        self.btn_load_printers = QPushButton("↻ Listar Impressoras")
-        self.btn_load_printers.setFixedHeight(32)
-        self.btn_load_printers.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_printers.setStyleSheet("padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_load_printers = SecondaryButton("↻ Listar Impressoras")
         self.btn_load_printers.clicked.connect(lambda: self.run_worker("get_printers"))
 
-        self.btn_flush_spooler = QPushButton("🧹 Destravar Spooler (Limpar Tudo)")
-        self.btn_flush_spooler.setFixedHeight(32)
-        self.btn_flush_spooler.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_flush_spooler = ActionButton("🧹 Destravar Spooler (Limpar Tudo)", variant="warning")
         self.btn_flush_spooler.setToolTip(
             "Para o serviço Spooler, apaga todos os arquivos .SHD/.SPL presos em C:\\Windows\\System32\\spool\\PRINTERS e reinicia o serviço."
         )
-        self.btn_flush_spooler.setStyleSheet(
-            "background-color: #f0ad4e; color: black; font-weight: bold; padding: 0 15px; border-radius: 4px;"
-        )
         self.btn_flush_spooler.clicked.connect(self.flush_spooler)
 
-        self.btn_clear_queue = QPushButton("🗑️ Limpar Fila Selecionada")
-        self.btn_clear_queue.setFixedHeight(32)
-        self.btn_clear_queue.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear_queue.setStyleSheet(
-            "background-color: #2a7de1; color: white; font-weight: bold; padding: 0 15px; border-radius: 4px;"
-        )
+        self.btn_clear_queue = ActionButton("🗑️ Limpar Fila Selecionada", variant="primary")
         self.btn_clear_queue.clicked.connect(self.clear_selected_printer_queue)
 
-        self.btn_remove_printer = QPushButton("❌ Remover Impressora")
-        self.btn_remove_printer.setFixedHeight(32)
-        self.btn_remove_printer.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_remove_printer.setStyleSheet(
-            "background-color: #d9534f; color: white; font-weight: bold; padding: 0 15px; border-radius: 4px;"
-        )
+        self.btn_remove_printer = ActionButton("❌ Remover Impressora", variant="danger")
         self.btn_remove_printer.clicked.connect(self.remove_selected_printer)
 
-        self.btn_export_prt = QPushButton("📄 Exportar CSV")
-        self.btn_export_prt.setFixedHeight(32)
-        self.btn_export_prt.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export_prt.setStyleSheet("background-color: #17a2b8; color: white; font-weight: bold; padding: 0 14px; border-radius: 4px;")
+        self.btn_export_prt = ActionButton("📄 Exportar CSV", variant="info")
         self.btn_export_prt.clicked.connect(lambda: self._export_table_csv(self.tbl_printers, "Impressoras"))
 
         prt_controls.addWidget(self.inp_search_printers, stretch=1)
@@ -810,7 +706,7 @@ class SystemManagerView(BaseView):
         prt_controls.addWidget(self.btn_export_prt)
         prt_layout.addLayout(prt_controls)
 
-        self.tbl_printers = QTableWidget(0, 5)
+        self.tbl_printers = StandardTable(0, 5)
         self.tbl_printers.setHorizontalHeaderLabels([
             "Nome da Impressora", "Porta / IP", "Driver", "Fila (Jobs)", "Status"
         ])
@@ -821,8 +717,6 @@ class SystemManagerView(BaseView):
         self.tbl_printers.horizontalHeader().resizeSection(3, 95)
         self.tbl_printers.horizontalHeader().setStretchLastSection(True)
         self.tbl_printers.horizontalHeader().setSortIndicator(0, Qt.SortOrder.AscendingOrder)
-        self.tbl_printers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_printers.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         prt_layout.addWidget(self.tbl_printers)
 
         self.tabs.addTab(self.tab_printers, "🖨️ Impressoras & Spooler")
@@ -839,17 +733,11 @@ class SystemManagerView(BaseView):
         time_layout.addSpacing(10)
 
         btn_layout = QHBoxLayout()
-        self.btn_time_resync = QPushButton("⏱ Sincronizar Hora (Simples)")
-        self.btn_time_resync.setFixedHeight(32)
-        self.btn_time_resync.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_time_resync.setStyleSheet("background-color: #2a7de1; color: white; font-weight: bold; border-radius: 4px; padding: 0 15px;")
+        self.btn_time_resync = ActionButton("⏱ Sincronizar Hora (Simples)", variant="primary")
         self.btn_time_resync.clicked.connect(lambda: self.run_worker("sync_time", {"mode": "resync"}))
         btn_layout.addWidget(self.btn_time_resync)
 
-        self.btn_time_reset = QPushButton("🔄 Resetar Relógio (Domínio)")
-        self.btn_time_reset.setFixedHeight(32)
-        self.btn_time_reset.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_time_reset.setStyleSheet("background-color: #f0ad4e; color: black; font-weight: bold; border-radius: 4px; padding: 0 15px;")
+        self.btn_time_reset = ActionButton("🔄 Resetar Relógio (Domínio)", variant="warning")
         self.btn_time_reset.clicked.connect(lambda: self.run_worker("sync_time", {"mode": "reset"}))
         btn_layout.addWidget(self.btn_time_reset)
 
@@ -880,10 +768,7 @@ class SystemManagerView(BaseView):
         bkl_layout.addSpacing(10)
 
         btn_bkl_layout = QHBoxLayout()
-        self.btn_load_bitlocker = QPushButton("🔒 Consultar Status do BitLocker")
-        self.btn_load_bitlocker.setFixedHeight(32)
-        self.btn_load_bitlocker.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_bitlocker.setStyleSheet("background-color: #2a7de1; color: white; font-weight: bold; border-radius: 4px; padding: 0 15px;")
+        self.btn_load_bitlocker = ActionButton("🔒 Consultar Status do BitLocker", variant="primary")
         self.btn_load_bitlocker.clicked.connect(lambda: self.run_worker("get_bitlocker"))
         btn_bkl_layout.addWidget(self.btn_load_bitlocker)
 
@@ -891,15 +776,13 @@ class SystemManagerView(BaseView):
         bkl_layout.addLayout(btn_bkl_layout)
         bkl_layout.addSpacing(10)
 
-        self.tbl_bitlocker = QTableWidget(0, 4)
+        self.tbl_bitlocker = StandardTable(0, 4)
         self.tbl_bitlocker.setHorizontalHeaderLabels(["Volume", "Status", "Proteção", "Chave de Recuperação"])
         self.tbl_bitlocker.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.tbl_bitlocker.horizontalHeader().resizeSection(0, 100)
         self.tbl_bitlocker.horizontalHeader().resizeSection(1, 150)
         self.tbl_bitlocker.horizontalHeader().resizeSection(2, 150)
         self.tbl_bitlocker.horizontalHeader().setStretchLastSection(True)
-        self.tbl_bitlocker.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_bitlocker.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         bkl_layout.addWidget(self.tbl_bitlocker)
 
         self.tabs.addTab(self.tab_bitlocker, "🔒 BitLocker")
@@ -907,7 +790,7 @@ class SystemManagerView(BaseView):
         self.tabs.currentChanged.connect(self.on_tab_changed)
         layout.addWidget(self.tabs)
 
-    def _export_table_csv(self, table: QTableWidget, prefix: str):
+    def _export_table_csv(self, table, prefix: str):
         if table.rowCount() == 0:
             QMessageBox.warning(self, "Aviso", f"Não há dados de {prefix.lower()} na tabela para exportar.")
             return

@@ -23,10 +23,8 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QPushButton,
     QSizePolicy,
     QSystemTrayIcon,
-    QTableWidget,
     QTableWidgetItem,
     QTextEdit,
     QVBoxLayout,
@@ -40,11 +38,11 @@ from core.text_utils import fix_mojibake
 from domain.services.script_service import ScriptService
 from gui.dialogs.dialogs import CredentialDialog
 from gui.views.base_view import BaseView, read_text_file_safe
+from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 from infrastructure.repositories.script_repository import ScriptRepository
 
 
 def parse_targets_string(raw_text: str) -> list[str]:
-    """Separa IPs/Hostnames por vírgula, ponto e vírgula ou quebra de linha, limpa BOM e remove duplicados."""
     if not raw_text:
         return []
     cleaned = raw_text.lstrip("\ufeff")
@@ -58,15 +56,12 @@ def parse_targets_string(raw_text: str) -> list[str]:
 
 
 def expand_subnet_range(spec: str) -> list[str]:
-    """Expande CIDR (ex: 10.8.128.0/28) ou intervalo curto (ex: 10.8.128.1-20) em lista de IPs."""
     raw = (spec or "").strip()
     if not raw:
         return []
-
     if "/" in raw:
         net = ipaddress.ip_network(raw, strict=False)
         return [str(ip) for ip in list(net.hosts())[:254]]
-
     m = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})\s*-\s*(\d{1,3})$", raw)
     if m:
         base_ip = ipaddress.ip_address(m.group(1))
@@ -75,12 +70,10 @@ def expand_subnet_range(spec: str) -> list[str]:
         start_octet = int(parts[3])
         if 0 <= start_octet <= 254 and 0 <= end_octet <= 254 and start_octet <= end_octet:
             return [f"{parts[0]}.{parts[1]}.{parts[2]}.{i}" for i in range(start_octet, end_octet + 1)][:254]
-
     return []
 
 
 def _resolve_hostname_for_ip(ip_str: str) -> str:
-    """Resolve o nome do host a partir do IP (priorizando o nome curto), retornando o IP se não resolver."""
     try:
         fqdn = socket.gethostbyaddr(ip_str)[0]
         short_name = fqdn.split(".")[0].strip().upper()
@@ -92,7 +85,6 @@ def _resolve_hostname_for_ip(ip_str: str) -> str:
 
 
 def _ip_in_subnet(ip_str: str, subnet_spec: str) -> bool:
-    """Verifica se um IP pertence ao CIDR ou intervalo informado."""
     raw = (subnet_spec or "").strip()
     if not raw or not ip_str:
         return True
@@ -100,20 +92,17 @@ def _ip_in_subnet(ip_str: str, subnet_spec: str) -> bool:
         ip_obj = ipaddress.ip_address(ip_str.strip())
     except ValueError:
         return False
-
     if "/" in raw:
         try:
             net = ipaddress.ip_network(raw, strict=False)
             return ip_obj in net
         except ValueError:
             return False
-
     range_ips = expand_subnet_range(raw)
     return str(ip_obj) in set(range_ips)
 
 
 class HostDiscoveryWorker(QThread):
-    """Descobre hosts ativos na sub-rede, no AD ou combinando AD + Sub-rede, priorizando o nome do host."""
     finished = pyqtSignal(list, dict, str)
 
     def __init__(self, mode: str, query: str = "", subnet_filter: str = ""):
@@ -124,7 +113,6 @@ class HostDiscoveryWorker(QThread):
         self.is_cancelled = False
 
     def _query_ad_computers(self, name_filter: str) -> list[dict]:
-        """Consulta computadores no AD (Nome e, quando disponível, IPv4)."""
         filtro = (name_filter or "*").replace("'", "").strip()
         ps_cmd = (
             "try { "
@@ -251,7 +239,6 @@ class HostDiscoveryWorker(QThread):
 
 
 class BatchPingWorker(QThread):
-    """Testa conectividade de múltiplos alvos em paralelo sem travar a interface."""
     finished = pyqtSignal(list, list)
 
     def __init__(self, targets: list[str]):
@@ -281,41 +268,32 @@ class BatchPingWorker(QThread):
 
 
 class ExecutionView(BaseView):
-
     def _get_credentials(self):
-        """Retorna credenciais — cache → disco (DPAPI) → popup."""
         cached = getattr(self.main_window, "get_cached_credentials", None)
         if cached:
             creds = cached()
             if creds:
                 return creds
-
         saved = CredentialStore.load()
         if saved:
             setter = getattr(self.main_window, "set_cached_credentials", None)
             if setter:
                 setter(saved["user"], saved["pass"])
             return saved
-
         dominio = os.environ.get("USERDOMAIN", "")
         usuario = os.environ.get("USERNAME", "")
         user_str = f"{dominio}\\{usuario}"
-
         dlg = CredentialDialog(user_display=user_str, has_saved=False, parent=self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
-
         senha = dlg.password
         if not senha:
             return None
-
         if dlg.remember:
             CredentialStore.save(user_str, senha)
-
         setter = getattr(self.main_window, "set_cached_credentials", None)
         if setter:
             setter(user_str, senha)
-
         return {"user": user_str, "pass": senha, "vnc_pass": senha}
 
     def __init__(self, main_window_ref=None):
@@ -325,7 +303,6 @@ class ExecutionView(BaseView):
         self.script_service = ScriptService(self.script_repo)
         self.discovered_host_ips: dict[str, str] = {}
         self.is_discovering = False
-
         self._lote_total = 0
         self._lote_concluidos = 0
         self._lote_sucessos = 0
@@ -333,7 +310,6 @@ class ExecutionView(BaseView):
         self._last_finished_script = None
         self._last_finished_target = None
         self._last_finished_status = None
-
         self._setup_ui()
 
     def _setup_ui(self):
@@ -355,30 +331,19 @@ class ExecutionView(BaseView):
         self.target_input.setStyleSheet("padding: 0 10px;")
         self.target_input.textChanged.connect(self._force_uppercase)
 
-        self.btn_discover_targets = QPushButton("🔎 Descobrir Alvos")
-        self.btn_discover_targets.setFixedHeight(32)
-        self.btn_discover_targets.setCursor(Qt.CursorShape.PointingHandCursor)
+        # DESIGN SYSTEM
+        self.btn_discover_targets = ActionButton("🔎 Descobrir Alvos", variant="primary")
         self.btn_discover_targets.setToolTip("Varre faixa de sub-rede, consulta AD ou combina AD + Sub-rede (priorizando o nome do host)")
-        self.btn_discover_targets.setStyleSheet("background-color: #4a90e2; color: white; padding: 0 14px; font-weight: bold; border-radius: 4px;")
         self.btn_discover_targets.clicked.connect(self.discover_targets)
 
-        self.btn_filter_online = QPushButton("📡 Filtrar Online (Ping)")
-        self.btn_filter_online.setFixedHeight(32)
-        self.btn_filter_online.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_filter_online = ActionButton("📡 Filtrar Online (Ping)", variant="success")
         self.btn_filter_online.setToolTip("Testa os alvos em paralelo e mantém apenas os que respondem na rede")
-        self.btn_filter_online.setStyleSheet("background-color: #1e8a5e; color: white; padding: 0 14px; font-weight: bold; border-radius: 4px;")
         self.btn_filter_online.clicked.connect(self.filter_online_targets)
 
-        self.btn_import_targets = QPushButton("📂 Importar Lista (.txt)")
-        self.btn_import_targets.setFixedHeight(32)
-        self.btn_import_targets.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_import_targets.setStyleSheet("background-color: #5bc0de; color: black; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_import_targets = ActionButton("📂 Importar Lista (.txt)", variant="info")
         self.btn_import_targets.clicked.connect(self.import_targets_from_file)
 
-        self.btn_clear_targets = QPushButton("🗑️ Limpar Alvos")
-        self.btn_clear_targets.setFixedHeight(32)
-        self.btn_clear_targets.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear_targets.setStyleSheet("background-color: #d9534f; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_clear_targets = ActionButton("🗑️ Limpar Alvos", variant="danger")
         self.btn_clear_targets.clicked.connect(self.target_input.clear)
 
         target_layout.addWidget(QLabel("Computador Alvo:"))
@@ -406,24 +371,15 @@ class ExecutionView(BaseView):
         self.inp_filter_scripts.textChanged.connect(lambda text: self._filtrar_scripts(self.inp_filter_scripts.text()))
         row1.addWidget(self.inp_filter_scripts, stretch=1)
 
-        self.btn_select_all_scripts = QPushButton("☑ Marcar Visíveis")
-        self.btn_select_all_scripts.setFixedHeight(32)
-        self.btn_select_all_scripts.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_select_all_scripts.setStyleSheet("padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_select_all_scripts = SecondaryButton("☑ Marcar Visíveis")
         self.btn_select_all_scripts.clicked.connect(lambda: self._toggle_all_scripts(True))
         row1.addWidget(self.btn_select_all_scripts)
 
-        self.btn_clear_scripts = QPushButton("☐ Desmarcar Todos")
-        self.btn_clear_scripts.setFixedHeight(32)
-        self.btn_clear_scripts.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear_scripts.setStyleSheet("padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_clear_scripts = SecondaryButton("☐ Desmarcar Todos")
         self.btn_clear_scripts.clicked.connect(lambda: self._toggle_all_scripts(False))
         row1.addWidget(self.btn_clear_scripts)
 
-        self.btn_reload = QPushButton("↻ Recarregar")
-        self.btn_reload.setFixedHeight(32)
-        self.btn_reload.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_reload.setStyleSheet("padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_reload = SecondaryButton("↻ Recarregar")
         self.btn_reload.clicked.connect(self.carregar_scripts_do_banco)
         row1.addWidget(self.btn_reload)
 
@@ -447,17 +403,10 @@ class ExecutionView(BaseView):
         self.lbl_scripts_count = QLabel("0 script(s) selecionado(s)")
         self.lbl_scripts_count.setStyleSheet("color: #888; font-style: italic; font-size: 12px;")
         row3.addWidget(self.lbl_scripts_count)
-
         row3.addStretch()
 
-        self.btn_execute = QPushButton("▶ Executar Selecionados")
-        self.btn_execute.setFixedHeight(36)
+        self.btn_execute = ActionButton("▶ Executar Selecionados", variant="primary")
         self.btn_execute.setMinimumWidth(220)
-        self.btn_execute.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_execute.setStyleSheet(
-            "background-color: #2a7de1; color: white; padding: 0 20px; "
-            "font-weight: bold; border-radius: 4px; font-size: 13px;"
-        )
         self.btn_execute.clicked.connect(self.start_script_execution)
         row3.addWidget(self.btn_execute)
 
@@ -474,7 +423,6 @@ class ExecutionView(BaseView):
         header_lote = QHBoxLayout()
         header_lote.addStretch()
 
-        # Seletor de Notificação
         header_lote.addWidget(QLabel("Notificações:"))
         self.cmb_notify_mode = QComboBox()
         self.cmb_notify_mode.setFixedHeight(32)
@@ -483,25 +431,17 @@ class ExecutionView(BaseView):
         self.cmb_notify_mode.currentTextChanged.connect(self._change_notification_mode)
         header_lote.addWidget(self.cmb_notify_mode)
 
-        self.btn_remove_selected = QPushButton("🗑️ Remover Selecionados")
-
-        self.btn_remove_selected = QPushButton("🗑️ Remover Selecionados")
-        self.btn_remove_selected.setFixedHeight(32)
-        self.btn_remove_selected.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_remove_selected.setStyleSheet("padding: 0 15px; background-color: #d9534f; color: white; font-weight: bold; border-radius: 4px;")
+        self.btn_remove_selected = ActionButton("🗑️ Remover Selecionados", variant="danger")
         self.btn_remove_selected.clicked.connect(self.remove_selected_rows)
         header_lote.addWidget(self.btn_remove_selected)
 
-        self.btn_clear_table = QPushButton("🧹 Limpar Concluídos")
-        self.btn_clear_table.setFixedHeight(32)
-        self.btn_clear_table.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear_table.setStyleSheet("padding: 0 15px; background-color: #666; color: white; font-weight: bold; border-radius: 4px;")
+        self.btn_clear_table = SecondaryButton("🧹 Limpar Concluídos")
         self.btn_clear_table.clicked.connect(self.clear_finished_rows)
         header_lote.addWidget(self.btn_clear_table)
 
         table_layout.addLayout(header_lote)
 
-        self.table = QTableWidget(0, 6)
+        self.table = StandardTable(0, 6)
         self.table.setHorizontalHeaderLabels(["Computador Alvo", "Operação", "Início", "Fim", "Status Atual", "Resumo da Execução"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
@@ -511,8 +451,6 @@ class ExecutionView(BaseView):
         self.table.setColumnWidth(3, 70)
         self.table.setColumnWidth(4, 110)
         self.table.setWordWrap(True)
-        self.table.setSortingEnabled(True)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.itemSelectionChanged.connect(self.refresh_console)
         table_layout.addWidget(self.table)
 
@@ -528,10 +466,7 @@ class ExecutionView(BaseView):
         self.txt_console.setStyleSheet("padding: 8px; border: 1px solid #444; border-radius: 4px; line-height: 1.2;")
         console_layout.addWidget(self.txt_console)
 
-        btn_clear_console = QPushButton("🗑 Limpar Console Desta Seleção")
-        btn_clear_console.setFixedHeight(32)
-        btn_clear_console.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_clear_console.setStyleSheet("padding: 0 15px; background-color: #d9534f; color: white; font-weight: bold; border-radius: 4px;")
+        btn_clear_console = ActionButton("🗑 Limpar Console Desta Seleção", variant="danger")
         btn_clear_console.clicked.connect(self.clear_console_data)
         console_layout.addWidget(btn_clear_console, alignment=Qt.AlignmentFlag.AlignRight)
 

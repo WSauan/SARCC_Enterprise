@@ -1,6 +1,6 @@
 import base64
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QTextEdit,
     QVBoxLayout,
 )
@@ -18,8 +17,8 @@ from core.ps_loader import PsTemplateError, load_ps_template
 from core.remote_connection import RemoteConnectionManager
 from core.text_utils import fix_mojibake
 from gui.views.base_view import BaseView
+from gui.widgets.ui_components import ActionButton
 
-# Catálogo de atalhos de diagnóstico e reset de rede
 NETWORK_SHORTCUTS = [
     ("Resetar Rede (DNS / ARP / NetBIOS)", "ipconfig /flushdns; arp -d *; nbtstat -R; nbtstat -RR; ipconfig /registerdns; Write-Output 'Cache DNS, ARP e NetBIOS resetados com sucesso.'"),
     ("Ping Rápido (4 pacotes)",              "ping -n 4 8.8.8.8"),
@@ -43,7 +42,6 @@ NETWORK_SHORTCUTS = [
 
 
 def format_console_html(raw_text: str) -> str:
-    """Escapa caracteres HTML (<, >, &) e repara UTF-8 antes de converter quebras de linha em <br>."""
     cleaned = fix_mojibake(str(raw_text or ""))
     escaped = (
         cleaned.replace("&", "&amp;")
@@ -65,7 +63,6 @@ class ShellWorker(QThread):
     def run(self):
         try:
             cmd_b64 = base64.b64encode(self.command.encode("utf-8")).decode("ascii")
-
             try:
                 ps_script = load_ps_template("shell", "run_command", command_b64=cmd_b64)
             except PsTemplateError as e:
@@ -74,7 +71,6 @@ class ShellWorker(QThread):
 
             conn = RemoteConnectionManager()
             res = conn.execute_script(self.target_pc, ps_script)
-
             saida = fix_mojibake(res.get("log_saida", "").strip())
 
             if "SARCC_SHELL_ERROR:" in saida:
@@ -83,7 +79,6 @@ class ShellWorker(QThread):
                 saida = "[Comando executado com sucesso sem retorno visual]"
             elif res["status"] != "Sucesso":
                 saida = f"[ERRO DE CONEXÃO]\n{saida}"
-
             self.finished.emit(saida)
         except Exception as e:
             self.finished.emit(f"[FALHA CRÍTICA]\n{str(e)}")
@@ -104,7 +99,7 @@ class ShellView(BaseView):
         layout.addWidget(title)
 
         conn_group = QGroupBox("Estabelecer Sessão")
-        conn_layout = QHBoxLayout()
+        conn_layout = QHBoxLayout(conn_group)
         conn_layout.setContentsMargins(15, 20, 15, 15)
 
         self.inp_target = QLineEdit()
@@ -116,7 +111,6 @@ class ShellView(BaseView):
         conn_layout.addWidget(QLabel("Computador Alvo:"))
         conn_layout.addWidget(self.inp_target)
         conn_layout.addStretch()
-        conn_group.setLayout(conn_layout)
         layout.addWidget(conn_group)
 
         shortcut_group = QGroupBox("⚡ Atalhos de Diagnóstico e Rede")
@@ -132,14 +126,8 @@ class ShellView(BaseView):
             self.cmb_shortcut.addItem(label, userData=cmd)
         shortcut_layout.addWidget(self.cmb_shortcut, stretch=1)
 
-        self.btn_run_shortcut = QPushButton("⚡ Executar Atalho")
-        self.btn_run_shortcut.setFixedHeight(32)
+        self.btn_run_shortcut = ActionButton("⚡ Executar Atalho", variant="info")
         self.btn_run_shortcut.setMinimumWidth(160)
-        self.btn_run_shortcut.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_run_shortcut.setStyleSheet(
-            "background-color: #5bc0de; color: black; padding: 0 15px; "
-            "font-weight: bold; border-radius: 4px;"
-        )
         self.btn_run_shortcut.clicked.connect(self.run_shortcut)
         shortcut_layout.addWidget(self.btn_run_shortcut)
 
@@ -168,9 +156,7 @@ class ShellView(BaseView):
         input_layout.setSpacing(10)
 
         lbl_prompt = QLabel("PS >")
-        lbl_prompt.setStyleSheet(
-            "font-weight: bold; font-family: Consolas; font-size: 14px; color: #4a90e2;"
-        )
+        lbl_prompt.setStyleSheet("font-weight: bold; font-family: Consolas; font-size: 14px; color: #4a90e2;")
         input_layout.addWidget(lbl_prompt)
 
         self.inp_command = QLineEdit()
@@ -184,26 +170,12 @@ class ShellView(BaseView):
         self.inp_command.returnPressed.connect(self.execute_command)
         input_layout.addWidget(self.inp_command)
 
-        self.btn_send = QPushButton("Enviar")
-        self.btn_send.setFixedHeight(32)
-        self.btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_send.setStyleSheet(
-            "background-color: #1e8a5e; color: white; padding: 0 20px; "
-            "font-weight: bold; border-radius: 4px;"
-        )
+        self.btn_send = ActionButton("Enviar", variant="success")
         self.btn_send.clicked.connect(self.execute_command)
         input_layout.addWidget(self.btn_send)
 
-        self.btn_clear = QPushButton("Limpar Tela")
-        self.btn_clear.setFixedHeight(32)
-        self.btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear.setStyleSheet(
-            "background-color: #d9534f; color: white; padding: 0 15px; "
-            "font-weight: bold; border-radius: 4px;"
-        )
-        self.btn_clear.clicked.connect(
-            lambda: self.txt_console.setPlainText("SARCC PowerShell Remote Host\n")
-        )
+        self.btn_clear = ActionButton("Limpar Tela", variant="danger")
+        self.btn_clear.clicked.connect(lambda: self.txt_console.setPlainText("SARCC PowerShell Remote Host\n"))
         input_layout.addWidget(self.btn_clear)
 
         layout.addLayout(input_layout)
@@ -214,12 +186,10 @@ class ShellView(BaseView):
             QMessageBox.warning(self, "Aviso", "Informe o computador alvo antes de executar um atalho.")
             self.inp_target.setFocus()
             return
-
         cmd_template = self.cmb_shortcut.currentData()
         if not cmd_template:
             QMessageBox.information(self, "Atalho", "Selecione um atalho na lista antes de executar.")
             return
-
         comando = cmd_template.replace("{target}", target)
         self.inp_command.setText(comando)
         self.execute_command()
@@ -230,33 +200,24 @@ class ShellView(BaseView):
             color_style = "color: #d9534f;"
         elif is_prompt:
             color_style = "color: #e67e22;"
-
         safe_html = format_console_html(text)
         self.txt_console.moveCursor(QTextCursor.MoveOperation.End)
         if color_style:
-            self.txt_console.insertHtml(
-                f"<span style='{color_style} white-space: pre-wrap;'>{safe_html}</span><br>"
-            )
+            self.txt_console.insertHtml(f"<span style='{color_style} white-space: pre-wrap;'>{safe_html}</span><br>")
         else:
-            self.txt_console.insertHtml(
-                f"<span style='white-space: pre-wrap;'>{safe_html}</span><br>"
-            )
+            self.txt_console.insertHtml(f"<span style='white-space: pre-wrap;'>{safe_html}</span><br>")
         self.txt_console.moveCursor(QTextCursor.MoveOperation.End)
 
     def execute_command(self):
         target = self.inp_target.text().strip()
         command = self.inp_command.text().strip()
-
         if not target:
             QMessageBox.warning(self, "Aviso", "Informe o computador alvo antes de enviar comandos.")
             self.inp_target.setFocus()
             return
-
         if not command:
             return
-
         self.append_to_console(f"\n[{target}] PS > {command}", is_prompt=True)
-
         self.inp_command.clear()
         self.inp_command.setEnabled(False)
         self.btn_send.setEnabled(False)
@@ -270,7 +231,6 @@ class ShellView(BaseView):
     def on_command_finished(self, result_text: str):
         is_err = "[ERRO" in result_text or "[FALHA" in result_text
         self.append_to_console(result_text, is_error=is_err)
-
         self.inp_command.setEnabled(True)
         self.btn_send.setEnabled(True)
         self.btn_run_shortcut.setEnabled(True)

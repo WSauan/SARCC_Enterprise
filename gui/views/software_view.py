@@ -11,7 +11,6 @@ from datetime import datetime
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -25,8 +24,6 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QPushButton,
-    QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QTextEdit,
@@ -42,6 +39,7 @@ from core.task_queue import TaskQueueManager
 from core.text_utils import fix_mojibake
 from gui.dialogs.dialogs import CredentialDialog
 from gui.views.base_view import BaseView
+from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 
 log = get_logger(__name__)
 
@@ -71,19 +69,15 @@ class ExecutionLogDialog(QDialog):
         layout.addWidget(self.txt_log)
 
         btn_layout = QHBoxLayout()
-        btn_copy = QPushButton("📋 Copiar Log Completo")
-        btn_copy.setFixedHeight(32)
-        btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_copy.setStyleSheet("background-color: #5bc0de; color: black; font-weight: bold; padding: 0 15px; border-radius: 4px;")
+        # Substituindo por SecondaryButton
+        btn_copy = SecondaryButton("📋 Copiar Log Completo")
         btn_copy.clicked.connect(self._copy_log)
         btn_layout.addWidget(btn_copy)
 
         btn_layout.addStretch()
 
-        btn_close = QPushButton("Fechar")
-        btn_close.setFixedHeight(32)
-        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_close.setStyleSheet("background-color: #4a90e2; color: white; font-weight: bold; padding: 0 20px; border-radius: 4px;")
+        # Substituindo por ActionButton
+        btn_close = ActionButton("Fechar", variant="primary")
         btn_close.clicked.connect(self.close)
         btn_layout.addWidget(btn_close)
         layout.addLayout(btn_layout)
@@ -113,23 +107,20 @@ class OnlineSearchDialog(QDialog):
         self.inp_search.setStyleSheet("padding: 0 10px;")
         self.inp_search.returnPressed.connect(self.search_packages)
 
-        btn_search = QPushButton("🔍 Buscar")
-        btn_search.setFixedHeight(32)
-        btn_search.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_search.setStyleSheet("background-color: #2a7de1; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        # ActionButton Primary
+        btn_search = ActionButton("🔍 Buscar", variant="primary")
         btn_search.clicked.connect(self.search_packages)
 
         search_layout.addWidget(self.inp_search)
         search_layout.addWidget(btn_search)
         layout.addLayout(search_layout)
 
-        self.table = QTableWidget(0, 3)
+        # StandardTable
+        self.table = StandardTable(0, 3)
         self.table.setHorizontalHeaderLabels(["ID do Pacote", "Nome", "Versão"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table)
 
         btn_layout = QHBoxLayout()
@@ -138,10 +129,8 @@ class OnlineSearchDialog(QDialog):
         btn_layout.addWidget(self.lbl_aviso)
         btn_layout.addStretch()
 
-        btn_add = QPushButton("➕ Adicionar Selecionados")
-        btn_add.setFixedHeight(32)
-        btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_add.setStyleSheet("background-color: #1e8a5e; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        # ActionButton Success
+        btn_add = ActionButton("➕ Adicionar Selecionados", variant="success")
         btn_add.clicked.connect(self.add_selected)
         btn_layout.addWidget(btn_add)
         layout.addLayout(btn_layout)
@@ -496,23 +485,15 @@ class SoftwareView(BaseView):
 
         self.lbl_motor = QLabel(" Motor:")
 
-        self.btn_fetch = QPushButton("🔄 Listar Softwares (Inventário)")
-        self.btn_fetch.setFixedHeight(32)
-        self.btn_fetch.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_fetch.setStyleSheet("background-color: #2a7de1; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        # DESIGN SYSTEM: ActionButton e SecondaryButton
+        self.btn_fetch = ActionButton("🔄 Listar Softwares (Inventário)", variant="primary")
         self.btn_fetch.clicked.connect(self.fetch_software)
 
-        self.btn_check_updates = QPushButton("🔎 Verificar Atualizações")
-        self.btn_check_updates.setFixedHeight(32)
-        self.btn_check_updates.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_check_updates.setStyleSheet("background-color: #f0ad4e; color: black; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_check_updates = ActionButton("🔎 Verificar Atualizações", variant="warning")
         self.btn_check_updates.clicked.connect(self.check_updates)
 
-        self.btn_glpi_config = QPushButton("⚙️ Config GLPI")
-        self.btn_glpi_config.setFixedHeight(32)
-        self.btn_glpi_config.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_glpi_config = SecondaryButton("⚙️ Config GLPI")
         self.btn_glpi_config.setToolTip("Configurar credenciais OAuth do GLPI Agent (DPAPI)")
-        self.btn_glpi_config.setStyleSheet("background-color: #666; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
         self.btn_glpi_config.clicked.connect(self._open_glpi_config)
 
         target_layout.addWidget(self.btn_glpi_config)
@@ -538,14 +519,15 @@ class SoftwareView(BaseView):
 
         header_lote = QHBoxLayout()
         header_lote.addStretch()
-        self.btn_clear_table = QPushButton("🧹 Limpar Lista")
-        self.btn_clear_table.setFixedHeight(28)
-        self.btn_clear_table.setStyleSheet("padding: 0 15px; background-color: #666; color: white; font-weight: bold; border-radius: 4px;")
+
+        # DESIGN SYSTEM: SecondaryButton
+        self.btn_clear_table = SecondaryButton("🧹 Limpar Lista")
         self.btn_clear_table.clicked.connect(self._clear_status_table)
         header_lote.addWidget(self.btn_clear_table)
         status_layout.addLayout(header_lote)
 
-        self.status_table = QTableWidget(0, 6)
+        # DESIGN SYSTEM: StandardTable
+        self.status_table = StandardTable(0, 6)
         self.status_table.setHorizontalHeaderLabels(["Computador Alvo", "Operação", "Início", "Fim", "Status Atual", "Resumo da Execução"])
         self.status_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.status_table.setColumnWidth(0, 130)
@@ -555,8 +537,6 @@ class SoftwareView(BaseView):
         self.status_table.setColumnWidth(4, 110)
         self.status_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         self.status_table.setWordWrap(True)
-        self.status_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.status_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.status_table.setMaximumHeight(160)
         self.status_table.cellDoubleClicked.connect(self._open_verbose_log_dialog)
         status_layout.addWidget(self.status_table)
@@ -574,22 +554,15 @@ class SoftwareView(BaseView):
         inv_layout = QVBoxLayout(tab_inv)
 
         actions_layout = QHBoxLayout()
-        self.btn_upgrade = QPushButton("⭐ Atualizar Selecionados")
-        self.btn_upgrade.setFixedHeight(32)
-        self.btn_upgrade.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_upgrade.setStyleSheet("background-color: #1e8a5e; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+
+        # DESIGN SYSTEM: ActionButtons
+        self.btn_upgrade = ActionButton("⭐ Atualizar Selecionados", variant="success")
         self.btn_upgrade.clicked.connect(lambda: self.execute_action("upgrade"))
 
-        self.btn_uninstall = QPushButton("🗑 Desinstalar Selecionados")
-        self.btn_uninstall.setFixedHeight(32)
-        self.btn_uninstall.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_uninstall.setStyleSheet("background-color: #d9534f; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_uninstall = ActionButton("🗑 Desinstalar Selecionados", variant="danger")
         self.btn_uninstall.clicked.connect(lambda: self.execute_action("uninstall"))
 
-        self.btn_export_inv = QPushButton("📥 Exportar Lista (CSV)")
-        self.btn_export_inv.setFixedHeight(32)
-        self.btn_export_inv.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export_inv.setStyleSheet("background-color: #5bc0de; color: black; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_export_inv = ActionButton("📥 Exportar Lista (CSV)", variant="info")
         self.btn_export_inv.clicked.connect(self.export_inventory_csv)
 
         actions_layout.addWidget(self.btn_upgrade)
@@ -627,16 +600,13 @@ class SoftwareView(BaseView):
         filter_layout.addWidget(self.inp_filter)
         inv_layout.addLayout(filter_layout)
 
-        self.table = QTableWidget(0, 6)
+        # DESIGN SYSTEM: StandardTable
+        self.table = StandardTable(0, 6)
         self.table.setHorizontalHeaderLabels(["[ ]", "ID do Pacote", "Nome do Software", "Versão", "Nova Versão", "Origem"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.setColumnWidth(0, 40)
         self.table.setColumnWidth(1, 210)
         self.table.setColumnWidth(2, 260)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSortingEnabled(True)
         inv_layout.addWidget(self.table)
         self.tabs.addTab(tab_inv, "1. Inventário e Desinstalação")
 
@@ -647,17 +617,14 @@ class SoftwareView(BaseView):
 
         frame_rede = QGroupBox("Instaladores na Rede (Offline)")
         rede_layout = QVBoxLayout(frame_rede)
-        self.btn_load_net = QPushButton("↻ Buscar no Compartilhamento")
-        self.btn_load_net.setFixedHeight(32)
+        self.btn_load_net = SecondaryButton("↻ Buscar no Compartilhamento")
         self.btn_load_net.clicked.connect(self.carregar_softwares_da_rede)
         rede_layout.addWidget(self.btn_load_net)
 
-        self.tbl_offline = QTableWidget(0, 2)
+        # DESIGN SYSTEM: StandardTable
+        self.tbl_offline = StandardTable(0, 2)
         self.tbl_offline.setHorizontalHeaderLabels(["Instalador na Rede", "Tamanho"])
         self.tbl_offline.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.tbl_offline.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tbl_offline.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl_offline.verticalHeader().setVisible(False)
         rede_layout.addWidget(self.tbl_offline)
         split_layout.addWidget(frame_rede)
 
@@ -667,8 +634,7 @@ class SoftwareView(BaseView):
         self.inp_custom_soft.setFixedHeight(32)
         self.inp_custom_soft.setPlaceholderText("IDs separados por vírgula (ex: VideoLAN.VLC, Brave.Brave)...")
 
-        self.btn_search_online = QPushButton("🔍 Pesquisar ID")
-        self.btn_search_online.setFixedHeight(32)
+        self.btn_search_online = SecondaryButton("🔍 Pesquisar ID")
         self.btn_search_online.clicked.connect(self.open_search_dialog)
 
         l_pesq = QHBoxLayout()
@@ -680,9 +646,7 @@ class SoftwareView(BaseView):
 
         inst_layout.addLayout(split_layout)
 
-        self.btn_install = QPushButton("▶ Instalar Softwares Selecionados")
-        self.btn_install.setFixedHeight(36)
-        self.btn_install.setStyleSheet("background-color: #1e8a5e; color: white; font-weight: bold; border-radius: 4px;")
+        self.btn_install = ActionButton("▶ Instalar Softwares Selecionados", variant="success")
         self.btn_install.clicked.connect(self.start_software_install)
         inst_layout.addWidget(self.btn_install)
         self.tabs.addTab(tab_inst, "2. Nova Instalação (Rede/Nuvem)")
@@ -707,9 +671,7 @@ class SoftwareView(BaseView):
             self.list_coleta.addItem(item)
         bkp_layout.addWidget(self.list_coleta)
 
-        self.btn_coleta = QPushButton("⬇️ Iniciar Extração Inteligente")
-        self.btn_coleta.setFixedHeight(36)
-        self.btn_coleta.setStyleSheet("background-color: #2a7de1; color: white; font-weight: bold; border-radius: 4px;")
+        self.btn_coleta = ActionButton("⬇️ Iniciar Extração Inteligente", variant="primary")
         self.btn_coleta.clicked.connect(self.coletar_drivers)
         bkp_layout.addWidget(self.btn_coleta)
         drv_layout.addWidget(frame_backup)
@@ -730,9 +692,7 @@ class SoftwareView(BaseView):
             self.list_deploy.addItem(item)
         dep_layout.addWidget(self.list_deploy)
 
-        self.btn_deploy = QPushButton("▶ Instalar no Alvo Automático")
-        self.btn_deploy.setFixedHeight(36)
-        self.btn_deploy.setStyleSheet("background-color: #1e8a5e; color: white; font-weight: bold; border-radius: 4px;")
+        self.btn_deploy = ActionButton("▶ Instalar no Alvo Automático", variant="success")
         self.btn_deploy.clicked.connect(self.instalar_drivers)
         dep_layout.addWidget(self.btn_deploy)
         drv_layout.addWidget(frame_deploy)

@@ -15,16 +15,13 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
     QMessageBox,
     QProgressBar,
-    QPushButton,
     QScrollArea,
-    QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -36,6 +33,7 @@ from core.remote_connection import RemoteConnectionManager
 from core.task_queue import TaskQueueManager
 from gui.dialogs.dialogs import CredentialDialog
 from gui.views.base_view import BaseView
+from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 from infrastructure.repositories.execution_repository import ExecutionRepository
 
 
@@ -69,14 +67,7 @@ def _is_temp_profile(profile_dict: dict) -> bool:
 
 
 def format_profile_session_status(profile_dict: dict, logged_names: set = None) -> tuple[str, Qt.GlobalColor | None, bool]:
-    """
-    Retorna (texto_status, cor_qt, pode_fazer_logoff) diferenciando:
-    - Ativo (sessão ativa no console/RDP)
-    - Desconectado (sessão aberta em 2º plano consumindo recursos)
-    - Em 2º Plano (hive carregada)
-    - Temp / Órfão
-    - Inativo
-    """
+    """Retorna (texto_status, cor_qt, pode_fazer_logoff)."""
     logged_names = logged_names or set()
     name = str(profile_dict.get("Name", "?"))
     state = str(profile_dict.get("SessionState", "") or "").strip()
@@ -100,7 +91,6 @@ def format_profile_session_status(profile_dict: dict, logged_names: set = None) 
 
 
 def _sort_profiles(profiles: list, logged_names: set) -> list:
-    """Ordena: 1º Ativos, 2º Desconectados/2º Plano, 3º Normais por data, 4º Perfis TEMP*."""
     def sort_key(p):
         name = p.get("Name", "")
         state = str(p.get("SessionState", "") or "").lower()
@@ -121,7 +111,6 @@ def _sort_profiles(profiles: list, logged_names: set) -> list:
 
 
 def format_smart_badge(disk_type: str, smart_status: str) -> str:
-    """Formata o tipo de disco e o status S.M.A.R.T. com destaque colorido em HTML."""
     dtype = str(disk_type or "Disco").strip()
     smart = str(smart_status or "N/A").strip()
     low = smart.lower()
@@ -136,8 +125,7 @@ def format_smart_badge(disk_type: str, smart_status: str) -> str:
     return f"[{dtype}] S.M.A.R.T.: <span style='color: {color}; font-weight: bold;'>{smart}</span>"
 
 
-def _activate_header_click_sort(table: QTableWidget, col: int):
-    """Ativa ordenação sob demanda quando o usuário clica manualmente no cabeçalho."""
+def _activate_header_click_sort(table, col: int):
     if not table.isSortingEnabled():
         table.horizontalHeader().setSortIndicatorShown(True)
         table.setSortingEnabled(True)
@@ -145,8 +133,6 @@ def _activate_header_click_sort(table: QTableWidget, col: int):
 
 
 class ProfilesDialog(QDialog):
-    """Lista completa de perfis de utilizador (Normais + Temporários + Sessões em 2º plano) do endpoint alvo."""
-
     def __init__(self, profiles: list, logged_names: set, target_pc: str, on_logoff_callback=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"Perfis e Sessões de Usuário — {target_pc}")
@@ -163,10 +149,7 @@ class ProfilesDialog(QDialog):
         temp_count = sum(1 for p in profiles if _is_temp_profile(p))
         normal_count = len(profiles) - temp_count
         active_count = sum(1 for p in profiles if str(p.get("SessionState", "")).lower() == "ativo")
-        disc_count = sum(
-            1 for p in profiles
-            if str(p.get("SessionState", "")).lower() in ("desconectado", "carregado")
-        )
+        disc_count = sum(1 for p in profiles if str(p.get("SessionState", "")).lower() in ("desconectado", "carregado"))
 
         header_layout = QHBoxLayout()
         info = QLabel(
@@ -186,19 +169,12 @@ class ProfilesDialog(QDialog):
         header_layout.addWidget(self.chk_hide_temp)
         layout.addLayout(header_layout)
 
-        self.table = QTableWidget(0, 3)
+        self.table = StandardTable(0, 3)
         self.table.setHorizontalHeaderLabels(["Usuário / Pasta", "Último Acesso", "Status da Sessão"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().resizeSection(0, 260)
         self.table.horizontalHeader().resizeSection(1, 160)
-        self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSortIndicatorShown(False)
-        self.table.horizontalHeader().sectionClicked.connect(
-            lambda col: _activate_header_click_sort(self.table, col)
-        )
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().sectionClicked.connect(lambda col: _activate_header_click_sort(self.table, col))
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
 
@@ -206,25 +182,13 @@ class ProfilesDialog(QDialog):
         layout.addWidget(self.table)
 
         btn_layout = QHBoxLayout()
-        self.btn_logoff_sel = QPushButton("🚪 Fazer Logoff do Usuário Selecionado")
-        self.btn_logoff_sel.setFixedHeight(32)
-        self.btn_logoff_sel.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_logoff_sel.setStyleSheet(
-            "padding: 0 16px; background-color: #f0ad4e; color: black; "
-            "font-weight: bold; border-radius: 4px;"
-        )
+        self.btn_logoff_sel = ActionButton("🚪 Fazer Logoff do Usuário Selecionado", variant="warning")
         self.btn_logoff_sel.clicked.connect(self._logoff_selected)
         btn_layout.addWidget(self.btn_logoff_sel)
 
         btn_layout.addStretch()
 
-        btn_close = QPushButton("Fechar")
-        btn_close.setFixedHeight(32)
-        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_close.setStyleSheet(
-            "padding: 0 20px; background-color: #4a90e2; color: white; "
-            "font-weight: bold; border-radius: 4px;"
-        )
+        btn_close = ActionButton("Fechar", variant="primary")
         btn_close.clicked.connect(self.close)
         btn_layout.addWidget(btn_close)
         layout.addLayout(btn_layout)
@@ -233,13 +197,11 @@ class ProfilesDialog(QDialog):
         self.table.setSortingEnabled(False)
         self.table.horizontalHeader().setSortIndicatorShown(False)
         self.table.setRowCount(0)
-
         profiles_sorted = _sort_profiles(self.all_profiles, self.logged_names)
 
         for p in profiles_sorted:
             row = self.table.rowCount()
             self.table.insertRow(row)
-
             name = p.get("Name", "?")
 
             name_item = QTableWidgetItem(name)
@@ -273,10 +235,7 @@ class ProfilesDialog(QDialog):
         p_data = item.data(Qt.ItemDataRole.UserRole) if item else {}
         _, _, can_logoff = format_profile_session_status(p_data, self.logged_names)
         if not can_logoff:
-            QMessageBox.information(
-                self, "Sessão Inativa",
-                f"O perfil '{p_data.get('Name', '')}' não está com sessão aberta no momento."
-            )
+            QMessageBox.information(self, "Sessão Inativa", f"O perfil '{p_data.get('Name', '')}' não está com sessão aberta no momento.")
             return
         if self.on_logoff_callback:
             self.on_logoff_callback(p_data.get("Name", ""), p_data.get("SessionId"))
@@ -380,39 +339,31 @@ class DashboardView(BaseView):
         return base64.b64encode(str(text or "").encode("utf-8")).decode("ascii")
 
     def _get_credentials(self):
-        """Retorna credenciais — cache → disco (DPAPI) → popup."""
         cached = getattr(self.main_window, "get_cached_credentials", None)
         if cached:
             creds = cached()
             if creds:
                 return creds
-
         saved = CredentialStore.load()
         if saved:
             setter = getattr(self.main_window, "set_cached_credentials", None)
             if setter:
                 setter(saved["user"], saved["pass"])
             return saved
-
         dominio = os.environ.get("USERDOMAIN", "")
         usuario = os.environ.get("USERNAME", "")
         user_str = f"{dominio}\\{usuario}" if dominio else usuario
-
         dlg = CredentialDialog(user_display=user_str, has_saved=False, parent=self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
-
         senha = dlg.password
         if not senha:
             return None
-
         if dlg.remember:
             CredentialStore.save(user_str, senha)
-
         setter = getattr(self.main_window, "set_cached_credentials", None)
         if setter:
             setter(user_str, senha)
-
         return {"user": user_str, "pass": senha, "vnc_pass": senha}
 
     def _setup_ui(self):
@@ -434,10 +385,7 @@ class DashboardView(BaseView):
         self.inp_target.setStyleSheet("padding: 0 10px;")
         self.inp_target.textChanged.connect(self._force_uppercase)
 
-        self.btn_fetch = QPushButton("🔄 Carregar Telemetria")
-        self.btn_fetch.setFixedHeight(32)
-        self.btn_fetch.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_fetch.setStyleSheet("background-color: #2a7de1; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_fetch = ActionButton("🔄 Carregar Telemetria", variant="primary")
         self.btn_fetch.clicked.connect(self.fetch_telemetry)
 
         self.lbl_last_sync = QLabel(" Última atualização: -")
@@ -459,10 +407,7 @@ class DashboardView(BaseView):
         self.cmb_remote.addItems(["RDP (Windows)", "VNC Viewer", "AnyDesk", "Assistência Rápida"])
         self.cmb_remote.setStyleSheet("padding: 0 10px; font-weight: bold;")
 
-        self.btn_connect = QPushButton("▶ Conectar")
-        self.btn_connect.setFixedHeight(32)
-        self.btn_connect.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_connect.setStyleSheet("background-color: #0275d8; color: white; font-weight: bold; padding: 0 12px; border-radius: 4px;")
+        self.btn_connect = ActionButton("▶ Conectar", variant="primary")
         self.btn_connect.clicked.connect(self.action_connect)
 
         self.cmb_agent_repair = QComboBox()
@@ -474,35 +419,20 @@ class DashboardView(BaseView):
         self.cmb_agent_repair.addItem("🛠️ Reparar Todos (Zabbix+VNC+GLPI+Info)", "all")
         self.cmb_agent_repair.setStyleSheet("padding: 0 10px; font-weight: bold;")
 
-        self.btn_repair_agent = QPushButton("🔧 Reparar/Instalar")
-        self.btn_repair_agent.setFixedHeight(32)
-        self.btn_repair_agent.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_repair_agent.setStyleSheet("background-color: #1e8a5e; color: white; font-weight: bold; padding: 0 12px; border-radius: 4px;")
+        self.btn_repair_agent = ActionButton("🔧 Reparar/Instalar", variant="success")
         self.btn_repair_agent.clicked.connect(self.action_repair_agent)
 
-        self.btn_wol = QPushButton("📡 WoL")
-        self.btn_wol.setFixedHeight(32)
+        self.btn_wol = ActionButton("📡 WoL", variant="success")
         self.btn_wol.setToolTip("Enviar pacote mágico Wake-on-LAN")
-        self.btn_wol.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_wol.setStyleSheet("background-color: #5cb85c; color: white; font-weight: bold; padding: 0 12px; border-radius: 4px;")
         self.btn_wol.clicked.connect(self.action_wol)
 
-        self.btn_logoff = QPushButton("👤 Logoff")
-        self.btn_logoff.setFixedHeight(32)
-        self.btn_logoff.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_logoff.setStyleSheet("background-color: #f0ad4e; color: white; font-weight: bold; padding: 0 12px; border-radius: 4px;")
+        self.btn_logoff = ActionButton("👤 Logoff", variant="warning")
         self.btn_logoff.clicked.connect(lambda: self.action_power("logoff"))
 
-        self.btn_restart = QPushButton("🔄 Reiniciar")
-        self.btn_restart.setFixedHeight(32)
-        self.btn_restart.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_restart.setStyleSheet("background-color: #d9534f; color: white; font-weight: bold; padding: 0 12px; border-radius: 4px;")
+        self.btn_restart = ActionButton("🔄 Reiniciar", variant="danger")
         self.btn_restart.clicked.connect(lambda: self.action_power("restart"))
 
-        self.btn_shutdown = QPushButton("🔌 Desligar")
-        self.btn_shutdown.setFixedHeight(32)
-        self.btn_shutdown.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_shutdown.setStyleSheet("background-color: #292b2c; color: white; font-weight: bold; padding: 0 12px; border-radius: 4px;")
+        self.btn_shutdown = ActionButton("🔌 Desligar", variant="secondary")
         self.btn_shutdown.clicked.connect(lambda: self.action_power("shutdown"))
 
         action_layout.addWidget(self.cmb_remote)
@@ -546,14 +476,9 @@ class DashboardView(BaseView):
         desc_row_layout.setContentsMargins(0, 0, 0, 0)
         desc_row_layout.setSpacing(6)
         self.lbl_desc = QLabel("Descrição (Local): -")
-        self.btn_edit_desc = QPushButton("✏️")
+        self.btn_edit_desc = SecondaryButton("✏️")
         self.btn_edit_desc.setFixedSize(24, 22)
-        self.btn_edit_desc.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_edit_desc.setToolTip("Editar remotamente a Descrição (Local / Setor) deste computador")
-        self.btn_edit_desc.setStyleSheet(
-            "background-color: #2b3a4a; color: #5bc0de; border: 1px solid #4a90e2; "
-            "border-radius: 3px; font-size: 11px; padding: 0;"
-        )
         self.btn_edit_desc.clicked.connect(self.action_edit_description)
         desc_row_layout.addWidget(self.lbl_desc)
         desc_row_layout.addWidget(self.btn_edit_desc)
@@ -634,19 +559,12 @@ class DashboardView(BaseView):
         counters.addLayout(v_log)
         p_layout.addLayout(counters)
 
-        self.tbl_profiles = QTableWidget(0, 3)
+        self.tbl_profiles = StandardTable(0, 3)
         self.tbl_profiles.setHorizontalHeaderLabels(["Usuário", "Último Acesso", "Status da Sessão"])
-        self.tbl_profiles.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.tbl_profiles.horizontalHeader().resizeSection(0, 175)
         self.tbl_profiles.horizontalHeader().resizeSection(1, 130)
-        self.tbl_profiles.horizontalHeader().setStretchLastSection(True)
         self.tbl_profiles.horizontalHeader().setSortIndicatorShown(False)
-        self.tbl_profiles.horizontalHeader().sectionClicked.connect(
-            lambda col: _activate_header_click_sort(self.tbl_profiles, col)
-        )
-        self.tbl_profiles.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl_profiles.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_profiles.verticalHeader().setVisible(False)
+        self.tbl_profiles.horizontalHeader().sectionClicked.connect(lambda col: _activate_header_click_sort(self.tbl_profiles, col))
         self.tbl_profiles.setShowGrid(False)
         self.tbl_profiles.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tbl_profiles.customContextMenuRequested.connect(self._on_profiles_table_context_menu)
@@ -656,26 +574,15 @@ class DashboardView(BaseView):
         p_layout.addWidget(self.tbl_profiles)
 
         prof_footer = QHBoxLayout()
-        self.btn_logoff_selected_user = QPushButton("🚪 Logoff Selecionado")
+        self.btn_logoff_selected_user = ActionButton("🚪 Logoff Selecionado", variant="warning")
         self.btn_logoff_selected_user.setFixedHeight(26)
-        self.btn_logoff_selected_user.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_logoff_selected_user.setToolTip(
-            "Encerra apenas a sessão do usuário selecionado na tabela (útil para fechar sessões desconectadas em 2º plano)"
-        )
-        self.btn_logoff_selected_user.setStyleSheet(
-            "padding: 0 10px; font-size: 12px; font-weight: bold; background-color: #f0ad4e; color: black; border-radius: 4px;"
-        )
+        self.btn_logoff_selected_user.setToolTip("Encerra apenas a sessão do usuário selecionado na tabela (útil para fechar sessões desconectadas em 2º plano)")
         self.btn_logoff_selected_user.clicked.connect(self.action_logoff_selected_table_user)
         prof_footer.addWidget(self.btn_logoff_selected_user)
-
         prof_footer.addStretch()
 
-        self.btn_view_all_profiles = QPushButton("Ver todos")
+        self.btn_view_all_profiles = SecondaryButton("Ver todos")
         self.btn_view_all_profiles.setFixedHeight(26)
-        self.btn_view_all_profiles.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_view_all_profiles.setStyleSheet(
-            "padding: 0 12px; font-size: 12px; font-weight: bold; border-radius: 4px;"
-        )
         self.btn_view_all_profiles.setVisible(False)
         self.btn_view_all_profiles.clicked.connect(self._open_profiles_dialog)
         prof_footer.addWidget(self.btn_view_all_profiles)
@@ -771,13 +678,8 @@ class DashboardView(BaseView):
         self.cmb_license.setStyleSheet("padding: 0 8px;")
         lic_layout.addWidget(self.cmb_license)
 
-        self.btn_apply_key = QPushButton("⚙️ Aplicar Chave")
+        self.btn_apply_key = ActionButton("⚙️ Aplicar Chave", variant="warning")
         self.btn_apply_key.setFixedHeight(28)
-        self.btn_apply_key.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_apply_key.setStyleSheet(
-            "background-color: #f0ad4e; color: black; padding: 0 12px; "
-            "font-weight: bold; border-radius: 4px; font-size: 12px;"
-        )
         self.btn_apply_key.clicked.connect(self.change_windows_key)
         lic_layout.addWidget(self.btn_apply_key)
 
@@ -806,7 +708,6 @@ class DashboardView(BaseView):
                 color = "#f0ad4e"
             else:
                 color = "#1e8a5e"
-
         return f"QProgressBar {{ border: 1px solid #444; color: white; font-weight: bold; border-radius: 4px; text-align: center; height: 16px; }} QProgressBar::chunk {{ background-color: {color}; }}"
 
     def showEvent(self, event):
