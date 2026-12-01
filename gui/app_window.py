@@ -27,6 +27,7 @@ from gui.views.help_view import HelpView
 from gui.views.history_view import HistoryView
 from gui.views.scheduler_view import SchedulerView
 from gui.views.scripts_view import ScriptsView
+from gui.views.settings_view import SettingsView
 from gui.views.shell_view import ShellView
 from gui.views.software_view import SoftwareView
 from gui.views.system_manager_view import SystemManagerView
@@ -163,8 +164,8 @@ class MainWindow(QMainWindow):
         self.scripts_view = ScriptsView(main_window_ref=self)
         self.history_view = HistoryView(main_window_ref=self)
         self.bi_view = DashboardBIView(main_window_ref=self)
+        self.settings_view = SettingsView(main_window_ref=self)
         self.help_view = HelpView(main_window_ref=self)
-
         self.stacked_widget.addWidget(self.dashboard_view)  # 0
         self.stacked_widget.addWidget(self.shell_view)      # 1
         self.stacked_widget.addWidget(self.sysman_view)     # 2
@@ -174,7 +175,8 @@ class MainWindow(QMainWindow):
         self.stacked_widget.addWidget(self.scripts_view)    # 6
         self.stacked_widget.addWidget(self.history_view)    # 7
         self.stacked_widget.addWidget(self.bi_view)         # 8
-        self.stacked_widget.addWidget(self.help_view)       # 9
+        self.stacked_widget.addWidget(self.settings_view)   # 9
+        self.stacked_widget.addWidget(self.help_view)       # 10
 
         self.btn_dashboard.clicked.connect(lambda checked, i=0: self.set_active_menu(i))
         self.btn_shell.clicked.connect(lambda checked, i=1: self.set_active_menu(i))
@@ -185,7 +187,8 @@ class MainWindow(QMainWindow):
         self.btn_scripts.clicked.connect(lambda checked, i=6: self.set_active_menu(i))
         self.btn_history.clicked.connect(lambda checked, i=7: self.set_active_menu(i))
         self.btn_bi.clicked.connect(lambda checked, i=8: self.set_active_menu(i))
-        self.btn_help.clicked.connect(lambda checked, i=9: self.set_active_menu(i))
+        self.btn_settings.clicked.connect(lambda checked, i=9: self.set_active_menu(i))
+        self.btn_help.clicked.connect(lambda checked, i=10: self.set_active_menu(i))
 
         self.set_active_menu(0)
 

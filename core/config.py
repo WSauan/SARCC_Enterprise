@@ -5,55 +5,6 @@ from pathlib import Path
 APP_NAME = "SARCC"
 APP_ORGANIZATION = "SARCC"
 
-# --- Configurações de Infraestrutura (R05) ---
-SERVER_ROOT: str = os.environ.get("SARCC_SERVER_ROOT", r"\\hul-vp-imagem-cc")
-SHARE_ROOT: str = os.environ.get("SARCC_SHARE", r"\\hul-vp-imagem-cc\netshared")
-ZABBIX_IP: str = os.environ.get("SARCC_ZABBIX_IP", "10.8.245.12")
-GLPI_URL: str = os.environ.get("SARCC_GLPI_URL", "https://chamados.hul-ufs.ebserh/front/inventory.php")
-
-SHARE_SOFTWARE: str = rf"{SHARE_ROOT}\Softwares"
-SHARE_DRIVERS: str = rf"{SHARE_ROOT}\Drivers"
-SHARE_WINGET: str = rf"{SHARE_ROOT}\Winget"
-
-PORT_WINRM_HTTP = 5985
-PORT_WINRM_HTTPS = 5986
-PORT_SMB = 445
-PORT_RDP = 3389
-PORT_VNC = 5900
-PORT_WOL = 9
-PORT_ZABBIX = 10050
-
-TIMEOUT_DB = 20.0
-TIMEOUT_PORT_PROBE = 1.0
-TIMEOUT_POWERSHELL_LOCAL = 600
-TIMEOUT_WMI_HOURS = 8
-
-# --- Timeout por Categoria (R06) ---
-CATEGORY_TIMEOUTS = {
-    "Manutenção": 7200,
-    "Limpeza": 7200,
-    "Sistema": 3600,
-    "Rede": 600,
-    "Instalação": 3600,
-    "Outros": 300,
-}
-
-# Configuração de Notificações (Padrão: a cada script)
-def get_notification_mode() -> str:
-    """Retorna o modo de notificação (script, lote, falha)."""
-    return os.environ.get("SARCC_NOTIFICATION_MODE", "script")
-
-def set_notification_mode(mode: str) -> None:
-    """Salva a preferência (em memória para ser lida na mesma sessão)."""
-    os.environ["SARCC_NOTIFICATION_MODE"] = mode
-
-def get_glpi_oauth() -> dict:
-    """Retorna as credenciais OAuth do GLPI (env ou DPAPI)."""
-    return {
-        "id": os.environ.get("SARCC_GLPI_OAUTH_ID", ""),
-        "secret": os.environ.get("SARCC_GLPI_OAUTH_SECRET", ""),
-    }
-
 def is_dev_mode() -> bool:
     return not getattr(sys, "frozen", False)
 
@@ -79,7 +30,7 @@ def get_credentials_path() -> Path:
     return get_data_dir() / "credentials.dat"
 
 def get_ps_scripts_dir() -> Path:
-    """Localiza o diretório de scripts PowerShell (prioriza pasta externa junto ao .exe se existir)."""
+    """Localiza o diretório de scripts PowerShell."""
     if not is_dev_mode():
         external_scripts = Path(sys.executable).resolve().parent / "core" / "scripts"
         if external_scripts.is_dir():
@@ -100,3 +51,50 @@ def get_max_threads(default: int = 12) -> int:
         return value if value >= 1 else default
     except ValueError:
         return default
+
+# --- Configurações Dinâmicas (Lidas do SQLite com Fallback para Env) ---
+
+def get_share_root() -> str:
+    from infrastructure.repositories.settings_repository import SettingsRepository
+    val = SettingsRepository().get("share_root")
+    return val if val is not None else os.environ.get("SARCC_SHARE", r"\\hul-vp-imagem-cc\netshared")
+
+def get_server_root() -> str:
+    from infrastructure.repositories.settings_repository import SettingsRepository
+    val = SettingsRepository().get("server_root")
+    return val if val is not None else os.environ.get("SARCC_SERVER_ROOT", r"\\hul-vp-imagem-cc")
+
+def get_zabbix_ip() -> str:
+    from infrastructure.repositories.settings_repository import SettingsRepository
+    val = SettingsRepository().get("zabbix_ip")
+    return val if val is not None else os.environ.get("SARCC_ZABBIX_IP", "10.8.245.12")
+
+def get_glpi_url() -> str:
+    from infrastructure.repositories.settings_repository import SettingsRepository
+    val = SettingsRepository().get("glpi_url")
+    return val if val is not None else os.environ.get("SARCC_GLPI_URL", "https://chamados.hul-ufs.ebserh/front/inventory.php")
+
+def get_glpi_oauth() -> dict:
+    """Retorna credenciais OAuth (prioriza env, depois DPAPI)."""
+    return {
+        "id": os.environ.get("SARCC_GLPI_OAUTH_ID", ""),
+        "secret": os.environ.get("SARCC_GLPI_OAUTH_SECRET", ""),
+    }
+
+CATEGORY_TIMEOUTS = {
+    "Manutenção": 7200,
+    "Limpeza": 7200,
+    "Sistema": 3600,
+    "Rede": 600,
+    "Instalação": 3600,
+    "Outros": 300,
+}
+
+def get_notification_mode() -> str:
+    from infrastructure.repositories.settings_repository import SettingsRepository
+    val = SettingsRepository().get("notification_mode")
+    return val if val is not None else "script"
+
+def set_notification_mode(mode: str) -> None:
+    from infrastructure.repositories.settings_repository import SettingsRepository
+    SettingsRepository().set("notification_mode", mode)

@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.config import get_share_root
 from core.credential_store import CredentialStore
 from core.logger import get_logger
 from core.ps_loader import PsTemplateError, load_ps_template
@@ -446,8 +447,8 @@ class SoftwareView(BaseView):
     def __init__(self, main_window_ref=None):
         super().__init__(main_window_ref)
         self.queue_manager = getattr(main_window_ref, "queue_manager", None) or TaskQueueManager(max_threads=5)
-        self.SHARE_ROOT = r"\\hul-vp-imagem-cc\netshared"
-        self.network_software_path = r"\\hul-vp-imagem-cc\netshared\Softwares"
+        self.SHARE_ROOT = get_share_root()
+        self.network_software_path = os.path.join(self.SHARE_ROOT, "Softwares")
         self.cat_map = {
             "Todos Essenciais (Vídeo, Rede, Áudio, BT, Cam)": "Todos",
             "Vídeo (Display)": "Display",

@@ -323,7 +323,13 @@ class TelemetryWorker(QThread):
 
 
 class DashboardView(BaseView):
-    NETWORK_SOFTWARE_SHARE = r"\\hul-vp-imagem-cc\netshared\Softwares"
+
+    @property
+    def NETWORK_SOFTWARE_SHARE(self):
+        import os
+
+        from core.config import get_share_root
+        return os.path.join(get_share_root(), "Softwares")
 
     def __init__(self, main_window_ref=None, exec_repo: ExecutionRepository = None):
         super().__init__(main_window_ref)

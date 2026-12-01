@@ -34,7 +34,7 @@ $LocalMsiPath      = Join-Path $LocalTempDir "zabbix_agent2_deploy.msi"
 $MsiLogPath        = Join-Path $LocalTempDir "zabbix_install.log"
 
 # >>> AJUSTE ESTES DOIS VALORES <<<
-$ZabbixServer      = "10.8.245.12"
+$ZabbixServer = "{{zabbix_ip}}"
 $ZabbixServerActive= $ZabbixServer
 
 $LogData = @{

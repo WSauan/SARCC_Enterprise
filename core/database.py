@@ -82,6 +82,13 @@ class DatabaseManager:
             ''')
             conn.commit()
 
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                )
+            ''')
+
     def _auto_cleanup(self, days_to_keep=90):
         cutoff_date = (datetime.now() - timedelta(days=days_to_keep)).strftime('%Y-%m-%d %H:%M:%S')
         try:
@@ -132,4 +139,22 @@ class DatabaseManager:
                 INSERT INTO executions (start_time, target_pc, script_name, status, result_data, technician, module)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             ''', (start_time, target_pc, script_name, status, result_data, technician, module))
+            conn.commit()
+
+    def get_setting(self, key: str, default: str = None) -> str:
+        """Retorna o valor de uma configuração salva no banco."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
+            row = cursor.fetchone()
+            return row[0] if row else default
+
+    def save_setting(self, key: str, value: str) -> None:
+        """Salva ou atualiza uma configuração no banco (Upsert)."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            ''', (key, value))
             conn.commit()

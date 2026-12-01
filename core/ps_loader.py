@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 
-from core.config import GLPI_URL, SERVER_ROOT, SHARE_ROOT, ZABBIX_IP, get_ps_scripts_dir
+from core.config import get_glpi_url, get_ps_scripts_dir, get_server_root, get_share_root, get_zabbix_ip
 from core.logger import get_logger
 
 log = get_logger(__name__)
@@ -46,10 +46,10 @@ def load_ps_template(category: str, template_name: str, **kwargs) -> str:
 
         # Injeção automática de variáveis de infraestrutura (R05)
         global_vars = {
-            "share_root": SHARE_ROOT,
-            "server_root": SERVER_ROOT,
-            "zabbix_ip": ZABBIX_IP,
-            "glpi_url": GLPI_URL,
+            "share_root": get_share_root(),
+            "server_root": get_server_root(),
+            "zabbix_ip": get_zabbix_ip(),
+            "glpi_url": get_glpi_url(),
         }
         all_vars = {**global_vars, **kwargs}
 
