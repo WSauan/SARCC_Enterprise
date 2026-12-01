@@ -186,6 +186,7 @@ try {
     $LogData.Detalhes += "ERRO: $($_.Exception.Message)"
     $LogData.Detalhes += "EXCEÇÃO: $($_.ScriptStackTrace)"
 } finally {
+    $AdminUser = $null
     $AdminPass = $null
     $secPass = $null
     $cred = $null

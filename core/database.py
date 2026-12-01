@@ -133,16 +133,33 @@ class DatabaseManager:
             cursor.execute("DELETE FROM scripts WHERE id = ?", (script_id,))
             conn.commit()
 
+    def _execute_with_retry(self, operation, max_attempts: int = 4, base_delay: float = 0.15):
+        import time
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return operation()
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                is_locked = "locked" in msg or "busy" in msg
+                if not is_locked or attempt >= max_attempts:
+                    raise
+                time.sleep(base_delay * attempt)
+
     # Atualizado para receber tecnico e modulo
     def save_execution(self, target_pc, script_name, status, result_data, technician="N/A", module="Automático"):
         start_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                INSERT INTO executions (start_time, target_pc, script_name, status, result_data, technician, module)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', (start_time, target_pc, script_name, status, result_data, technician, module))
-            conn.commit()
+
+        def _insert():
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    INSERT INTO executions (start_time, target_pc, script_name, status, result_data, technician, module)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', (start_time, target_pc, script_name, status, result_data, technician, module))
+                conn.commit()
+
+        self._execute_with_retry(_insert)
 
     def get_setting(self, key: str, default: str = None) -> str:
         """Retorna o valor de uma configuração salva no banco."""
