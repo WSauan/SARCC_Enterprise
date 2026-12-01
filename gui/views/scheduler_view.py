@@ -32,6 +32,7 @@ class SchedulerView(BaseView):
         super().__init__(main_window_ref)
         self.queue_manager = getattr(main_window_ref, "queue_manager", None) or TaskQueueManager(max_threads=5)
         self.script_repo = script_repo or ScriptRepository()
+        self._editing_task_name: str | None = None
         self._setup_ui()
         self.load_local_scripts()
 
@@ -141,9 +142,17 @@ class SchedulerView(BaseView):
         self.btn_fetch.clicked.connect(self.fetch_tasks)
         btn_layout.addWidget(self.btn_fetch)
 
+        self.btn_edit = ActionButton("✏️ Editar Tarefa", variant="warning")
+        self.btn_edit.clicked.connect(self.edit_selected_task)
+        btn_layout.addWidget(self.btn_edit)
+
         self.btn_remove = ActionButton("🗑 Remover Tarefa Selecionada", variant="danger")
         self.btn_remove.clicked.connect(self.remove_task)
         btn_layout.addWidget(self.btn_remove)
+
+        self.lbl_editing = QLabel("")
+        self.lbl_editing.setStyleSheet("color: #f0ad4e; font-style: italic;")
+        btn_layout.addWidget(self.lbl_editing)
 
         btn_layout.addStretch()
         layout_manage.addLayout(btn_layout)
@@ -303,10 +312,13 @@ class SchedulerView(BaseView):
         trigger_time = self.time_picker.time().toString("HH:mm")
         trigger_iso = f"{self.date_picker.date().toString('yyyy-MM-dd')}T{self.time_picker.time().toString('HH:mm:00')}"
 
+        final_task_name = self._editing_task_name or script_name
+        is_editing = bool(self._editing_task_name)
+
         try:
             ps_script = load_ps_template(
                 "scheduler", "schedule_task",
-                task_name=script_name,
+                task_name=final_task_name,
                 trigger_type=trigger_type,
                 trigger_time=trigger_time,
                 trigger_iso=trigger_iso,
@@ -316,15 +328,18 @@ class SchedulerView(BaseView):
             return QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
 
         self.btn_schedule.setEnabled(False)
-        self.btn_schedule.setText("Agendando...")
+        self.btn_schedule.setText("Salvando..." if is_editing else "Agendando...")
+
+        acao_label = "Atualizar agendamento" if is_editing else "Agendar"
+        msg_conclusao = "Tarefa atualizada com sucesso." if is_editing else "Agendamento concluído."
 
         self.queue_manager.add_task(
             target_pc=target,
-            script_name=f"Agendar: {script_name}",
+            script_name=f"{acao_label}: {final_task_name}",
             script_content=ps_script,
             module_name="[Scheduler] Agendamento",
             script_b64=b64_payload,
-            on_finish=lambda t, s, d: self._on_task_done("Agendamento concluído.", d),
+            on_finish=lambda t, s, d: self._on_task_done(msg_conclusao, d),
             on_error=lambda t, e: self._on_task_error(e)
         )
 
@@ -483,8 +498,56 @@ class SchedulerView(BaseView):
 
         self.table.setSortingEnabled(True)
 
+    def _clear_editing_state(self):
+        self._editing_task_name = None
+        self.lbl_editing.setText("")
+
+    def _apply_trigger_from_text(self, trigger_text: str):
+        low = (trigger_text or "").lower()
+        if "boot" in low or "inicial" in low:
+            idx = self.cmb_trigger.findText("Ao Iniciar o Computador (Boot)")
+        elif "logon" in low:
+            idx = self.cmb_trigger.findText("Ao Fazer Logon")
+        elif "weekly" in low or "semanal" in low:
+            idx = self.cmb_trigger.findText("Semanalmente")
+        elif "once" in low or "uma vez" in low:
+            idx = self.cmb_trigger.findText("Uma vez (Data/Hora específica)")
+        else:
+            idx = self.cmb_trigger.findText("Diariamente")
+
+        if idx >= 0:
+            self.cmb_trigger.setCurrentIndex(idx)
+        self._toggle_trigger_options()
+
+    def edit_selected_task(self):
+        selected_rows = sorted(list(set(idx.row() for idx in self.table.selectedIndexes())))
+        if len(selected_rows) != 1:
+            return QMessageBox.warning(
+                self, "Aviso",
+                "Selecione exatamente uma tarefa na tabela para editar."
+            )
+
+        row = selected_rows[0]
+        name_item = self.table.item(row, 0)
+        trigger_item = self.table.item(row, 3)
+        if not name_item:
+            return QMessageBox.warning(self, "Aviso", "Não foi possível ler o nome da tarefa selecionada.")
+
+        task_name = name_item.text().strip()
+        trigger_text = trigger_item.text().strip() if trigger_item else ""
+
+        script_idx = self.cmb_scripts.findText(task_name, Qt.MatchFlag.MatchFixedString)
+        if script_idx >= 0:
+            self.cmb_scripts.setCurrentIndex(script_idx)
+
+        self._apply_trigger_from_text(trigger_text)
+        self._editing_task_name = task_name
+        self.lbl_editing.setText(f"Editando: {task_name}")
+        self.inp_target.setFocus()
+
     def _on_task_done(self, msg, data):
         data = data if isinstance(data, dict) else {}
+        self._clear_editing_state()
         self.btn_schedule.setEnabled(True)
         self.btn_schedule.setText("⏱ Agendar Tarefa no Alvo")
         QMessageBox.information(self, "Concluído", fix_mojibake(str(data.get("Mensagem", msg))))
