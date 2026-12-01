@@ -154,6 +154,11 @@ class SchedulerView(BaseView):
         self.lbl_editing.setStyleSheet("color: #f0ad4e; font-style: italic;")
         btn_layout.addWidget(self.lbl_editing)
 
+        self.btn_cancel_edit = SecondaryButton("✖ Cancelar Edição")
+        self.btn_cancel_edit.clicked.connect(self._clear_editing_state)
+        self.btn_cancel_edit.hide()
+        btn_layout.addWidget(self.btn_cancel_edit)
+
         btn_layout.addStretch()
         layout_manage.addLayout(btn_layout)
 
@@ -501,6 +506,7 @@ class SchedulerView(BaseView):
     def _clear_editing_state(self):
         self._editing_task_name = None
         self.lbl_editing.setText("")
+        self.btn_cancel_edit.hide()
 
     def _apply_trigger_from_text(self, trigger_text: str):
         low = (trigger_text or "").lower()
@@ -543,6 +549,7 @@ class SchedulerView(BaseView):
         self._apply_trigger_from_text(trigger_text)
         self._editing_task_name = task_name
         self.lbl_editing.setText(f"Editando: {task_name}")
+        self.btn_cancel_edit.show()
         self.inp_target.setFocus()
 
     def _on_task_done(self, msg, data):
