@@ -25,6 +25,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.log_profiles import (
+    LOG_FILTER_PROFILES,
+    build_diagnostic_summary_text,
+    get_profile_event_ids_csv,
+    summarize_events,
+)
 from core.ps_loader import PsTemplateError, load_ps_template
 from core.remote_connection import RemoteConnectionManager
 from core.text_utils import fix_mojibake
@@ -539,6 +545,11 @@ class SystemManagerView(BaseView):
         self.btn_refresh_summary.clicked.connect(self.load_critical_summary)
         summary_header.addWidget(self.btn_refresh_summary)
 
+        self.btn_copy_diagnostic = SecondaryButton("📋 Copiar Diagnóstico")
+        self.btn_copy_diagnostic.setToolTip("Copia um resumo com estatísticas e eventos listados para colar em chamados")
+        self.btn_copy_diagnostic.clicked.connect(self.copy_events_diagnostic)
+        summary_header.addWidget(self.btn_copy_diagnostic)
+
         self.btn_warranty_report = ActionButton("📄 Laudo Garantia (.txt)", variant="success")
         self.btn_warranty_report.setToolTip("Exporta laudo com Serial/BIOS, S.M.A.R.T. e eventos listados para garantia")
         self.btn_warranty_report.clicked.connect(self.export_warranty_report)
@@ -563,10 +574,19 @@ class SystemManagerView(BaseView):
         self.tbl_summary.setFixedHeight(90)
         ev_layout.addWidget(self.tbl_summary)
 
-        ev_layout.addSpacing(10)
+        ev_layout.addSpacing(8)
 
         ev_controls = QHBoxLayout()
         ev_controls.setSpacing(8)
+
+        self.cmb_ev_profile = QComboBox()
+        self.cmb_ev_profile.setFixedHeight(32)
+        for profile_name, meta in LOG_FILTER_PROFILES.items():
+            self.cmb_ev_profile.addItem(profile_name)
+            idx = self.cmb_ev_profile.count() - 1
+            self.cmb_ev_profile.setItemData(idx, meta.get("description", ""), Qt.ItemDataRole.ToolTipRole)
+        self.cmb_ev_profile.setStyleSheet("padding: 0 10px;")
+        self.cmb_ev_profile.currentTextChanged.connect(self._on_profile_changed)
 
         self.cmb_ev_log = QComboBox()
         self.cmb_ev_log.setFixedHeight(32)
@@ -576,6 +596,7 @@ class SystemManagerView(BaseView):
         self.cmb_ev_level = QComboBox()
         self.cmb_ev_level.setFixedHeight(32)
         self.cmb_ev_level.addItem("Crítico / Erro", "1,2")
+        self.cmb_ev_level.addItem("Todos os níveis (do perfil)", "ALL")
         self.cmb_ev_level.addItem(f"Reinicializações inesperadas ({REBOOT_EVENT_IDS.replace(',', ' ')})", "REBOOT")
         self.cmb_ev_level.addItem("Aviso", "3")
         self.cmb_ev_level.addItem("Informação", "4")
@@ -622,6 +643,8 @@ class SystemManagerView(BaseView):
         self.btn_load_events.setMinimumWidth(160)
         self.btn_load_events.clicked.connect(lambda: self.run_worker("get_events"))
 
+        ev_controls.addWidget(QLabel("Perfil:"))
+        ev_controls.addWidget(self.cmb_ev_profile)
         ev_controls.addWidget(QLabel("Log:"))
         ev_controls.addWidget(self.cmb_ev_log)
         ev_controls.addWidget(QLabel("Filtro:"))
@@ -637,6 +660,10 @@ class SystemManagerView(BaseView):
         ev_controls.addWidget(self.inp_search_ev, stretch=1)
         ev_controls.addWidget(self.btn_load_events)
         ev_layout.addLayout(ev_controls)
+
+        self.lbl_profile_hint = QLabel(LOG_FILTER_PROFILES["Todos (Padrão)"]["description"])
+        self.lbl_profile_hint.setStyleSheet("color: #9aa0a6; font-style: italic; font-size: 12px;")
+        ev_layout.addWidget(self.lbl_profile_hint)
 
         self._toggle_event_date_range(self.cmb_ev_range.currentText())
 
@@ -790,6 +817,22 @@ class SystemManagerView(BaseView):
         self.tabs.currentChanged.connect(self.on_tab_changed)
         layout.addWidget(self.tabs)
 
+    def _on_profile_changed(self, profile_name: str):
+        profile = LOG_FILTER_PROFILES.get(profile_name) or {}
+        desc = profile.get("description", "")
+        self.lbl_profile_hint.setText(desc)
+
+        recommended_logs = profile.get("log_names") or []
+        if recommended_logs and self.cmb_ev_log.currentText() not in recommended_logs:
+            first_valid = next((lg for lg in recommended_logs if self.cmb_ev_log.findText(lg) >= 0), None)
+            if first_valid:
+                self.cmb_ev_log.setCurrentText(first_valid)
+
+        if profile_name != "Todos (Padrão)" and self.cmb_ev_level.currentData() == "1,2":
+            all_idx = self.cmb_ev_level.findData("ALL")
+            if all_idx >= 0:
+                self.cmb_ev_level.setCurrentIndex(all_idx)
+
     def _export_table_csv(self, table, prefix: str):
         if table.rowCount() == 0:
             QMessageBox.warning(self, "Aviso", f"Não há dados de {prefix.lower()} na tabela para exportar.")
@@ -819,6 +862,32 @@ class SystemManagerView(BaseView):
             if isinstance(ev, dict):
                 collected.append(ev)
         return collected
+
+    def copy_events_diagnostic(self):
+        events_data = self._collect_visible_events()
+        target = self.inp_target.text().strip() or "N/A"
+        profile_name = self.cmb_ev_profile.currentText()
+        log_name = self.cmb_ev_log.currentText()
+        period_label = self.cmb_ev_range.currentText()
+        if period_label == "Intervalo de data/hora (De / Até)":
+            period_label = (
+                f"{self.dt_ev_from.dateTime().toString('dd/MM/yyyy HH:mm')} "
+                f"até {self.dt_ev_to.dateTime().toString('dd/MM/yyyy HH:mm')}"
+            )
+
+        summary_text = build_diagnostic_summary_text(
+            target_pc=target,
+            profile_name=profile_name,
+            log_name=log_name,
+            period_label=period_label,
+            events=events_data,
+        )
+        QApplication.clipboard().setText(summary_text)
+        QMessageBox.information(
+            self,
+            "Diagnóstico Copiado",
+            "Resumo do diagnóstico copiado para a área de transferência.",
+        )
 
     def export_warranty_report(self):
         target = self.inp_target.text().strip()
@@ -930,12 +999,18 @@ class SystemManagerView(BaseView):
                 extra_params = {}
             extra_params["log_name"] = self.cmb_ev_log.currentText()
             level_val = self.cmb_ev_level.currentData()
+            profile_ids = get_profile_event_ids_csv(self.cmb_ev_profile.currentText())
+
             if level_val == "REBOOT":
                 extra_params["level"] = ""
                 extra_params["event_ids"] = REBOOT_EVENT_IDS
+            elif level_val == "ALL":
+                extra_params["level"] = ""
+                extra_params["event_ids"] = profile_ids
             else:
                 extra_params["level"] = level_val
-                extra_params["event_ids"] = ""
+                extra_params["event_ids"] = profile_ids
+
             start_t, end_t = self._compute_event_time_bounds()
             extra_params["start_time"] = start_t
             extra_params["end_time"] = end_t
@@ -1306,9 +1381,11 @@ class SystemManagerView(BaseView):
             self.tbl_events.setSortingEnabled(False)
             self.tbl_events.setRowCount(0)
 
+            valid_events = []
             for e in data_list:
                 if not isinstance(e, dict):
                     continue
+                valid_events.append(e)
                 r = self.tbl_events.rowCount()
                 self.tbl_events.insertRow(r)
 
@@ -1332,6 +1409,12 @@ class SystemManagerView(BaseView):
 
             self.tbl_events.setSortingEnabled(True)
             self.filter_table(self.tbl_events, self.inp_search_ev.text())
+
+            stats = summarize_events(valid_events)
+            self.lbl_profile_hint.setText(
+                f"{LOG_FILTER_PROFILES.get(self.cmb_ev_profile.currentText(), {}).get('description', '')} | "
+                f"Total: {stats['total']} (Críticos: {stats['critical']}, Erros: {stats['error']}, Avisos: {stats['warning']})"
+            )
 
         elif action_type == "get_printers":
             self.tbl_printers.setSortingEnabled(False)
