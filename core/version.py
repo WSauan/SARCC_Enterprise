@@ -2,8 +2,8 @@
 Fonte única de verdade para a versão e metadados do SARCC Enterprise.
 """
 
-__version__ = "4.0.0"
-__build_date__ = "2026-12-01"
+__version__ = "4.0.1"
+__build_date__ = "2026-12-03"
 APP_TITLE = "SARCC Enterprise"
 
 
