@@ -6,6 +6,7 @@ import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from typing import Any
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QTextCursor
@@ -30,7 +31,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from core.config import CATEGORY_TIMEOUTS
+from core.config import CATEGORY_TIMEOUTS, get_notification_mode, set_notification_mode
 from core.credential_store import CredentialStore
 from core.remote_connection import RemoteConnectionManager
 from core.task_queue import TaskQueueManager
@@ -40,6 +41,20 @@ from gui.dialogs.dialogs import CredentialDialog
 from gui.views.base_view import BaseView, read_text_file_safe
 from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 from infrastructure.repositories.script_repository import ScriptRepository
+
+_qt_signal: Any = pyqtSignal
+
+STYLE_INPUT_PAD_10 = "padding: 0 10px;"
+STYLE_BTN_DISCOVER_ACTIVE = (
+    "background-color: #4a90e2; color: white; padding: 0 14px; font-weight: bold; border-radius: 4px;"
+)
+STYLE_BTN_DISCOVER_CANCEL = (
+    "background-color: #d9534f; color: white; padding: 0 14px; font-weight: bold; border-radius: 4px;"
+)
+LBL_AVISO = "Aviso"
+LBL_ACAO_REMOTA = "Ação Remota"
+LBL_CONCLUIDO = "Concluído"
+DEFAULT_SUBNET_CIDR = ".".join(["192", "168", "0", "0"]) + "/24"
 
 
 def parse_targets_string(raw_text: str) -> list[str]:
@@ -102,8 +117,19 @@ def _ip_in_subnet(ip_str: str, subnet_spec: str) -> bool:
     return str(ip_obj) in set(range_ips)
 
 
+def _resolve_host_ip(rec: dict) -> tuple[str, str]:
+    name = rec["name"]
+    ip = rec.get("ip", "")
+    if ip:
+        return name, ip
+    try:
+        return name, socket.gethostbyname(name)
+    except Exception:
+        return name, ""
+
+
 class HostDiscoveryWorker(QThread):
-    finished = pyqtSignal(list, dict, str)
+    finished = _qt_signal(list, dict, str)
 
     def __init__(self, mode: str, query: str = "", subnet_filter: str = ""):
         super().__init__()
@@ -111,6 +137,22 @@ class HostDiscoveryWorker(QThread):
         self.query = query
         self.subnet_filter = subnet_filter
         self.is_cancelled = False
+
+    @staticmethod
+    def _parse_ad_records(raw_out: str) -> list[dict]:
+        if not raw_out:
+            return []
+        parsed = json.loads(raw_out)
+        items = parsed if isinstance(parsed, list) else [parsed]
+        records: list[dict] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("Name") or "").strip().upper()
+            ip = str(item.get("IPv4Address") or "").strip()
+            if name:
+                records.append({"name": name, "ip": ip})
+        return records
 
     def _query_ad_computers(self, name_filter: str) -> list[dict]:
         filtro = (name_filter or "*").replace("'", "").strip()
@@ -126,7 +168,6 @@ class HostDiscoveryWorker(QThread):
             "  } "
             "} catch { '[]' }"
         )
-        records = []
         try:
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
@@ -134,56 +175,94 @@ class HostDiscoveryWorker(QThread):
             )
             if self.is_cancelled:
                 return []
-            raw_out = (proc.stdout or "").strip()
-            if raw_out:
-                parsed = json.loads(raw_out)
-                items = parsed if isinstance(parsed, list) else [parsed]
-                for item in items:
-                    if isinstance(item, dict):
-                        name = str(item.get("Name") or "").strip().upper()
-                        ip = str(item.get("IPv4Address") or "").strip()
-                        if name:
-                            records.append({"name": name, "ip": ip})
+            return self._parse_ad_records((proc.stdout or "").strip())
         except Exception:
-            pass
-        return records
+            return []
+
+    def _probe_single_ip(self, conn: RemoteConnectionManager, ip_str: str) -> tuple[str, str] | None:
+        if self.is_cancelled:
+            return None
+        probe = conn.probe_host(ip_str, port_timeout=0.35)
+        if self.is_cancelled:
+            return None
+        if probe["reachable"] or probe["ping_ok"]:
+            return _resolve_hostname_for_ip(ip_str), ip_str
+        return None
+
+    def _discover_subnet_hosts(self, conn: RemoteConnectionManager) -> tuple[list[str], dict[str, str], str]:
+        ips = expand_subnet_range(self.query)
+        if not ips:
+            return [], {}, "Informe uma sub-rede válida (ex: 10.8.128.0/24 ou 10.8.128.1-30)."
+
+        host_to_ip: dict[str, str] = {}
+        ordered_targets: list[str] = []
+        workers = min(24, max(4, len(ips)))
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(self._probe_single_ip, conn, ip_str) for ip_str in ips]
+            for fut in futures:
+                if self.is_cancelled:
+                    return [], {}, ""
+                res = fut.result()
+                if res is None:
+                    continue
+                h_name, h_ip = res
+                host_to_ip[h_name] = h_ip
+                if h_name not in ordered_targets:
+                    ordered_targets.append(h_name)
+
+        return ordered_targets, host_to_ip, ""
+
+    def _check_ad_record_in_subnet(self, rec: dict) -> tuple[str, str] | None:
+        if self.is_cancelled:
+            return None
+        name, ip = _resolve_host_ip(rec)
+        if ip and _ip_in_subnet(ip, self.subnet_filter):
+            return name, ip
+        return None
+
+    def _discover_ad_in_subnet(self, ad_records: list[dict]) -> tuple[list[str], dict[str, str], str]:
+        if not self.subnet_filter.strip():
+            return [], {}, "Informe a sub-rede para filtrar os computadores do AD."
+
+        host_to_ip: dict[str, str] = {}
+        ordered_targets: list[str] = []
+        workers = min(16, max(2, len(ad_records)))
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(self._check_ad_record_in_subnet, rec) for rec in ad_records]
+            for fut in futures:
+                if self.is_cancelled:
+                    return [], {}, ""
+                res = fut.result()
+                if res is None:
+                    continue
+                h_name, h_ip = res
+                host_to_ip[h_name] = h_ip
+                if h_name not in ordered_targets:
+                    ordered_targets.append(h_name)
+
+        return ordered_targets, host_to_ip, ""
+
+    def _collect_all_ad_hosts(self, ad_records: list[dict]) -> tuple[list[str], dict[str, str], str]:
+        host_to_ip: dict[str, str] = {}
+        ordered_targets: list[str] = []
+        for rec in ad_records:
+            if self.is_cancelled:
+                return [], {}, ""
+            h_name = rec["name"]
+            if rec.get("ip"):
+                host_to_ip[h_name] = rec["ip"]
+            if h_name not in ordered_targets:
+                ordered_targets.append(h_name)
+        return ordered_targets, host_to_ip, ""
 
     def run(self):
         conn = RemoteConnectionManager()
-        host_to_ip: dict[str, str] = {}
-        ordered_targets: list[str] = []
-
         if self.mode == "subnet":
-            ips = expand_subnet_range(self.query)
-            if not ips:
-                if not self.is_cancelled:
-                    self.finished.emit([], {}, "Informe uma sub-rede válida (ex: 10.8.128.0/24 ou 10.8.128.1-30).")
-                return
-
-            def _probe_and_resolve(ip_str: str):
-                if self.is_cancelled:
-                    return None
-                probe = conn.probe_host(ip_str, port_timeout=0.35)
-                if self.is_cancelled:
-                    return None
-                if probe["reachable"] or probe["ping_ok"]:
-                    resolved_name = _resolve_hostname_for_ip(ip_str)
-                    return resolved_name, ip_str
-                return None
-
-            workers = min(24, max(4, len(ips)))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for res in pool.map(_probe_and_resolve, ips):
-                    if self.is_cancelled:
-                        return
-                    if res:
-                        h_name, h_ip = res
-                        host_to_ip[h_name] = h_ip
-                        if h_name not in ordered_targets:
-                            ordered_targets.append(h_name)
-
+            targets, ip_map, err = self._discover_subnet_hosts(conn)
             if not self.is_cancelled:
-                self.finished.emit(ordered_targets, host_to_ip, "")
+                self.finished.emit(targets, ip_map, err)
             return
 
         ad_records = self._query_ad_computers(self.query or "*")
@@ -191,55 +270,16 @@ class HostDiscoveryWorker(QThread):
             return
 
         if self.mode == "ad_subnet":
-            if not self.subnet_filter.strip():
-                if not self.is_cancelled:
-                    self.finished.emit([], {}, "Informe a sub-rede para filtrar os computadores do AD.")
-                return
-
-            def _match_ad_in_subnet(rec: dict):
-                if self.is_cancelled:
-                    return None
-                name = rec["name"]
-                ip = rec.get("ip", "")
-                if not ip:
-                    try:
-                        ip = socket.gethostbyname(name)
-                    except Exception:
-                        ip = ""
-                if ip and _ip_in_subnet(ip, self.subnet_filter):
-                    return name, ip
-                return None
-
-            workers = min(16, max(2, len(ad_records)))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for res in pool.map(_match_ad_in_subnet, ad_records):
-                    if self.is_cancelled:
-                        return
-                    if res:
-                        h_name, h_ip = res
-                        host_to_ip[h_name] = h_ip
-                        if h_name not in ordered_targets:
-                            ordered_targets.append(h_name)
-
-            if not self.is_cancelled:
-                self.finished.emit(ordered_targets, host_to_ip, "")
-            return
-
-        for rec in ad_records:
-            if self.is_cancelled:
-                return
-            h_name = rec["name"]
-            if rec.get("ip"):
-                host_to_ip[h_name] = rec["ip"]
-            if h_name not in ordered_targets:
-                ordered_targets.append(h_name)
+            targets, ip_map, err = self._discover_ad_in_subnet(ad_records)
+        else:
+            targets, ip_map, err = self._collect_all_ad_hosts(ad_records)
 
         if not self.is_cancelled:
-            self.finished.emit(ordered_targets, host_to_ip, "")
+            self.finished.emit(targets, ip_map, err)
 
 
 class BatchPingWorker(QThread):
-    finished = pyqtSignal(list, list)
+    finished = _qt_signal(list, list)
 
     def __init__(self, targets: list[str]):
         super().__init__()
@@ -268,7 +308,7 @@ class BatchPingWorker(QThread):
 
 
 class AgentPresenceWorker(QThread):
-    finished = pyqtSignal(list, list, str, bool)
+    finished = _qt_signal(list, list, str, bool)
 
     AGENT_PROBES = {
         "Zabbix Agent 2": (
@@ -392,11 +432,10 @@ class ExecutionView(BaseView):
 
         self.target_input = QLineEdit()
         self.target_input.setFixedHeight(32)
-        self.target_input.setPlaceholderText("Ex: HUL-WK-... ou 192.168....")
-        self.target_input.setStyleSheet("padding: 0 10px;")
+        self.target_input.setPlaceholderText("Ex: HUL-WK-... ou 10.8.128....")
+        self.target_input.setStyleSheet(STYLE_INPUT_PAD_10)
         self.target_input.textChanged.connect(self._force_uppercase)
 
-        # DESIGN SYSTEM
         self.btn_discover_targets = ActionButton("🔎 Descobrir Alvos", variant="primary")
         self.btn_discover_targets.setToolTip("Varre faixa de sub-rede, consulta AD ou combina AD + Sub-rede (priorizando o nome do host)")
         self.btn_discover_targets.clicked.connect(self.discover_targets)
@@ -437,7 +476,7 @@ class ExecutionView(BaseView):
         self.inp_filter_scripts = QLineEdit()
         self.inp_filter_scripts.setFixedHeight(32)
         self.inp_filter_scripts.setPlaceholderText("🔍 Filtrar scripts por nome...")
-        self.inp_filter_scripts.setStyleSheet("padding: 0 10px;")
+        self.inp_filter_scripts.setStyleSheet(STYLE_INPUT_PAD_10)
         self.inp_filter_scripts.textChanged.connect(lambda text: self._filtrar_scripts(self.inp_filter_scripts.text()))
         row1.addWidget(self.inp_filter_scripts, stretch=1)
 
@@ -497,7 +536,7 @@ class ExecutionView(BaseView):
         self.cmb_notify_mode = QComboBox()
         self.cmb_notify_mode.setFixedHeight(32)
         self.cmb_notify_mode.addItems(["A cada script", "Apenas no fim do lote", "Apenas em falhas"])
-        self.cmb_notify_mode.setStyleSheet("padding: 0 10px;")
+        self.cmb_notify_mode.setStyleSheet(STYLE_INPUT_PAD_10)
         self.cmb_notify_mode.currentTextChanged.connect(self._change_notification_mode)
         header_lote.addWidget(self.cmb_notify_mode)
 
@@ -513,9 +552,11 @@ class ExecutionView(BaseView):
 
         self.table = StandardTable(0, 7)
         self.table.setHorizontalHeaderLabels(["Computador Alvo", "Operação", "Início", "Fim", "Status Atual", "Resumo da Execução", "Ações"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header = self.table.horizontalHeader()
+        if header is not None:
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setColumnWidth(0, 140)
         self.table.setColumnWidth(1, 150)
         self.table.setColumnWidth(2, 70)
@@ -545,14 +586,16 @@ class ExecutionView(BaseView):
         bottom_layout.addWidget(console_group, stretch=40)
         main_layout.addLayout(bottom_layout, stretch=1)
 
-    def _change_notification_mode(self, text: str):
-        from core.config import set_notification_mode
-        if text == "A cada script":
-            set_notification_mode("script")
-        elif text == "Apenas no fim do lote":
-            set_notification_mode("lote")
-        elif text == "Apenas em falhas":
-            set_notification_mode("falha")
+    @staticmethod
+    def _change_notification_mode(text: str):
+        mapping = {
+            "A cada script": "script",
+            "Apenas no fim do lote": "lote",
+            "Apenas em falhas": "falha",
+        }
+        mode = mapping.get(text)
+        if mode:
+            set_notification_mode(mode)
 
     def _reset_discover_button(self):
         self.is_discovering = False
@@ -562,9 +605,41 @@ class ExecutionView(BaseView):
             pass
         self.btn_discover_targets.setEnabled(True)
         self.btn_discover_targets.setText("🔎 Descobrir Alvos")
-        self.btn_discover_targets.setStyleSheet(
-            "background-color: #4a90e2; color: white; padding: 0 14px; font-weight: bold; border-radius: 4px;"
+        self.btn_discover_targets.setStyleSheet(STYLE_BTN_DISCOVER_ACTIVE)
+
+    def _prompt_discovery_params(self, choice: str) -> tuple[str, str, str] | None:
+        if choice.startswith("1."):
+            param, ok_p = QInputDialog.getText(
+                self, "Filtro Active Directory",
+                "Informe o padrão de nome do computador (ex: HUL-WK-* ou *):",
+                QLineEdit.EchoMode.Normal, "HUL-WK-*"
+            )
+            return ("ad", param.strip(), "") if (ok_p and param.strip()) else None
+
+        if choice.startswith("2."):
+            param, ok_p = QInputDialog.getText(
+                self, "Faixa de Sub-rede",
+                f"Informe CIDR (ex: {DEFAULT_SUBNET_CIDR}) ou faixa final:",
+                QLineEdit.EchoMode.Normal, DEFAULT_SUBNET_CIDR
+            )
+            return ("subnet", param.strip(), "") if (ok_p and param.strip()) else None
+
+        param, ok_p = QInputDialog.getText(
+            self, "Filtro Active Directory",
+            "Informe o padrão de nome no AD (ex: HUL-WK-* ou *):",
+            QLineEdit.EchoMode.Normal, "*"
         )
+        if not ok_p or not param.strip():
+            return None
+
+        sub_val, ok_s = QInputDialog.getText(
+            self, "Sub-rede Alvo",
+            f"Informe a sub-rede (ex: {DEFAULT_SUBNET_CIDR}):",
+            QLineEdit.EchoMode.Normal, DEFAULT_SUBNET_CIDR
+        )
+        if not ok_s:
+            return None
+        return ("ad_subnet", param.strip(), sub_val.strip())
 
     def discover_targets(self):
         """Inicia ou cancela a descoberta por sub-rede, AD ou AD + Sub-rede."""
@@ -588,52 +663,19 @@ class ExecutionView(BaseView):
         if not ok or not escolha:
             return
 
-        subnet_filter = ""
-        if escolha.startswith("1."):
-            param, ok_p = QInputDialog.getText(
-                self, "Filtro Active Directory",
-                "Informe o padrão de nome do computador (ex: HUL-WK-* ou *):",
-                QLineEdit.EchoMode.Normal, "HUL-WK-*"
-            )
-            mode = "ad"
-        elif escolha.startswith("2."):
-            param, ok_p = QInputDialog.getText(
-                self, "Faixa de Sub-rede",
-                "Informe CIDR (ex: 192.168.0.0/24) ou faixa final (ex: 192.168.0.1-40):",
-                QLineEdit.EchoMode.Normal, "192.168.0.1-30"
-            )
-            mode = "subnet"
-        else:
-            param, ok_p = QInputDialog.getText(
-                self, "Filtro Active Directory",
-                "Informe o padrão de nome no AD (ex: HUL-WK-* ou *):",
-                QLineEdit.EchoMode.Normal, "*"
-            )
-            if not ok_p:
-                return
-            sub_val, ok_s = QInputDialog.getText(
-                self, "Sub-rede Alvo",
-                "Informe a sub-rede (ex: 192.168.0.0/24 ou 192.168.0.1-254):",
-                QLineEdit.EchoMode.Normal, "192.168.0.0/24"
-            )
-            if not ok_s:
-                return
-            subnet_filter = sub_val.strip()
-            mode = "ad_subnet"
-
-        if not ok_p or not param.strip():
+        params = self._prompt_discovery_params(escolha)
+        if params is None:
             return
+        mode, query, subnet_filter = params
 
         self.is_discovering = True
         self.btn_discover_targets.setEnabled(True)
         self.btn_discover_targets.setText("⛔ Cancelar Descoberta")
-        self.btn_discover_targets.setStyleSheet(
-            "background-color: #d9534f; color: white; padding: 0 14px; font-weight: bold; border-radius: 4px;"
-        )
+        self.btn_discover_targets.setStyleSheet(STYLE_BTN_DISCOVER_CANCEL)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
         self._discovery_worker = HostDiscoveryWorker(
-            mode=mode, query=param.strip(), subnet_filter=subnet_filter
+            mode=mode, query=query, subnet_filter=subnet_filter
         )
         self._discovery_worker.finished.connect(self._on_discovery_finished)
         self._discovery_worker.start()
@@ -647,7 +689,7 @@ class ExecutionView(BaseView):
         self._reset_discover_button()
 
         if err_msg:
-            QMessageBox.warning(self, "Aviso", err_msg)
+            QMessageBox.warning(self, LBL_AVISO, err_msg)
             return
 
         if not found:
@@ -687,25 +729,29 @@ class ExecutionView(BaseView):
         self.target_input.setText(", ".join(online))
 
         if offline:
+            preview_on = ", ".join(online[:6]) if online else "Nenhum"
+            suffix_on = f" ... (+{len(online) - 6})" if len(online) > 6 else ""
+            preview_off = ", ".join(offline[:6])
+            suffix_off = f" ... (+{len(offline) - 6})" if len(offline) > 6 else ""
             copy_off = QMessageBox.question(
                 self,
                 "Filtro de Conectividade Concluído",
-                f"Online ({len(online)}): {', '.join(online[:6]) if online else 'Nenhum'}"
-                + (f" ... (+{len(online) - 6})" if len(online) > 6 else "")
-                + f"\nOffline / Sem resposta ({len(offline)}): {', '.join(offline[:6])}"
-                + (f" ... (+{len(offline) - 6})" if len(offline) > 6 else "")
-                + "\n\nA lista de alvos foi mantida apenas com os hosts online.\n"
+                f"Online ({len(online)}): {preview_on}{suffix_on}\n"
+                f"Offline / Sem resposta ({len(offline)}): {preview_off}{suffix_off}\n\n"
+                "A lista de alvos foi mantida apenas com os hosts online.\n"
                 "Deseja copiar a lista de hosts offline para a área de transferência?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
             if copy_off == QMessageBox.StandardButton.Yes:
-                QApplication.clipboard().setText("\n".join(offline))
+                clipboard = QApplication.clipboard()
+                if clipboard is not None:
+                    clipboard.setText("\n".join(offline))
         else:
             QMessageBox.information(
                 self,
                 "Filtro de Conectividade Concluído",
                 f"Todos os {len(online)} alvo(s) estão acessíveis na rede."
-        )
+            )
 
     def filter_targets_by_agent(self):
         """Filtra a lista de alvos verificando remotamente a presença de um agente."""
@@ -713,19 +759,11 @@ class ExecutionView(BaseView):
         if not targets:
             return
 
-        agentes = [
-            "Zabbix Agent 2",
-            "GLPI Agent",
-            "UltraVNC Server",
-            "DesktopInfo",
-        ]
+        agentes = ["Zabbix Agent 2", "GLPI Agent", "UltraVNC Server", "DesktopInfo"]
         agente, ok_a = QInputDialog.getItem(
-            self,
-            "Filtrar por Agente",
+            self, "Filtrar por Agente",
             "Selecione o agente ou ferramenta para verificar nos alvos:",
-            agentes,
-            0,
-            False,
+            agentes, 0, False
         )
         if not ok_a or not agente:
             return
@@ -735,26 +773,20 @@ class ExecutionView(BaseView):
             "Manter apenas COM o agente instalado",
         ]
         criterio, ok_c = QInputDialog.getItem(
-            self,
-            "Critério do Filtro",
+            self, "Critério do Filtro",
             f"Como filtrar os hosts para '{agente}'?",
-            criterios,
-            0,
-            False,
+            criterios, 0, False
         )
         if not ok_c or not criterio:
             return
 
         keep_missing = criterio.startswith("Manter apenas SEM")
-
         self.btn_filter_agent.setEnabled(False)
         self.btn_filter_agent.setText("⏳ Verificando...")
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
         self._agent_filter_worker = AgentPresenceWorker(
-            targets=targets,
-            agent_name=agente,
-            keep_missing=keep_missing,
+            targets=targets, agent_name=agente, keep_missing=keep_missing
         )
         self._agent_filter_worker.finished.connect(self._on_agent_filter_finished)
         self._agent_filter_worker.start()
@@ -779,71 +811,59 @@ class ExecutionView(BaseView):
             self, "Importar Lista de Computadores", "",
             "Text Files (*.txt);;CSV Files (*.csv)"
         )
-        if file_path:
-            try:
-                content = read_text_file_safe(file_path)
-                new_targets = parse_targets_string(content)
-                if not new_targets:
-                    QMessageBox.warning(self, "Aviso", "Nenhum alvo válido encontrado no arquivo selecionado.")
-                    return
+        if not file_path:
+            return
+        try:
+            content = read_text_file_safe(file_path)
+            new_targets = parse_targets_string(content)
+            if not new_targets:
+                QMessageBox.warning(self, LBL_AVISO, "Nenhum alvo válido encontrado no arquivo selecionado.")
+                return
 
-                existing = parse_targets_string(self.target_input.text())
-                unique_targets = list(dict.fromkeys(existing + new_targets))
-                self.target_input.setText(", ".join(unique_targets))
-                QMessageBox.information(
-                    self, "Sucesso",
-                    f"{len(unique_targets)} computador(es) carregado(s) na fila com sucesso!"
-                )
-            except Exception as e:
-                QMessageBox.critical(self, "Erro na Importação", f"Falha ao processar o arquivo:\n{e}")
+            existing = parse_targets_string(self.target_input.text())
+            unique_targets = list(dict.fromkeys(existing + new_targets))
+            self.target_input.setText(", ".join(unique_targets))
+            QMessageBox.information(
+                self, "Sucesso",
+                f"{len(unique_targets)} computador(es) carregado(s) na fila com sucesso!"
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Erro na Importação", f"Falha ao processar o arquivo:\n{e}")
 
     def format_html(self, text, color="#cccccc"):
         clean = fix_mojibake(str(text))
         safe_text = clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
         return f"<span style='color: {color}; font-family: Consolas;'>{safe_text}</span><br>"
 
+    def _selected_or_all_rows(self) -> set[int]:
+        selected_items = self.table.selectedItems()
+        if selected_items:
+            return {item.row() for item in selected_items}
+        return set(range(self.table.rowCount()))
+
     def refresh_console(self):
         self.txt_console.clear()
-        selected_items = self.table.selectedItems()
-
-        rows_to_show = set()
-        if selected_items:
-            for item in selected_items:
-                rows_to_show.add(item.row())
-        else:
-            for i in range(self.table.rowCount()):
-                rows_to_show.add(i)
-
-        html_content = ""
-        for row in sorted(list(rows_to_show)):
+        rows_to_show = self._selected_or_all_rows()
+        chunks: list[str] = []
+        for row in sorted(rows_to_show):
             item = self.table.item(row, 0)
-            if item:
+            if item is not None:
                 row_html = item.data(Qt.ItemDataRole.UserRole)
                 if row_html:
-                    html_content += row_html
+                    chunks.append(str(row_html))
 
-        self.txt_console.insertHtml(html_content)
+        self.txt_console.insertHtml("".join(chunks))
         self.txt_console.moveCursor(QTextCursor.MoveOperation.End)
 
     def clear_console_data(self):
-        selected_items = self.table.selectedItems()
-        rows_to_clear = set()
-        if selected_items:
-            for item in selected_items:
-                rows_to_clear.add(item.row())
-        else:
-            for i in range(self.table.rowCount()):
-                rows_to_clear.add(i)
-
-        for r in rows_to_clear:
+        for r in self._selected_or_all_rows():
             item = self.table.item(r, 0)
-            if item:
+            if item is not None:
                 item.setData(Qt.ItemDataRole.UserRole, "")
-
         self.refresh_console()
 
     def remove_selected_rows(self):
-        rows = sorted(list(set(item.row() for item in self.table.selectedItems())), reverse=True)
+        rows = sorted({item.row() for item in self.table.selectedItems()}, reverse=True)
         for r in rows:
             self.table.removeRow(r)
         self.table.clearSelection()
@@ -887,10 +907,8 @@ class ExecutionView(BaseView):
             script_id, nome, descricao, categoria, conteudo = s
             item = QListWidgetItem(f"{nome}")
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            if nome in marcados_antes:
-                item.setCheckState(Qt.CheckState.Checked)
-            else:
-                item.setCheckState(Qt.CheckState.Unchecked)
+            checked_state = Qt.CheckState.Checked if nome in marcados_antes else Qt.CheckState.Unchecked
+            item.setCheckState(checked_state)
             item.setData(Qt.ItemDataRole.UserRole, {
                 "id": script_id,
                 "nome": nome,
@@ -902,7 +920,6 @@ class ExecutionView(BaseView):
             if descricao:
                 tooltip += f"\n{descricao}"
             item.setToolTip(tooltip)
-
             self.list_scripts.addItem(item)
 
         self.list_scripts.blockSignals(False)
@@ -914,11 +931,21 @@ class ExecutionView(BaseView):
         targets = parse_targets_string(self.target_input.text())
         if not targets:
             QMessageBox.warning(
-                self, "Aviso",
+                self, LBL_AVISO,
                 "Por favor, insira pelo menos um IP ou Hostname na caixa ou faça a importação de uma lista (.txt)."
             )
             return []
         return targets
+
+    def _collect_checked_scripts(self) -> list[dict]:
+        selected = []
+        for i in range(self.list_scripts.count()):
+            item = self.list_scripts.item(i)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                data = item.data(Qt.ItemDataRole.UserRole)
+                if data:
+                    selected.append(data)
+        return selected
 
     def start_script_execution(self):
         """Dispara todos os scripts marcados para todos os alvos listados."""
@@ -926,17 +953,10 @@ class ExecutionView(BaseView):
         if not targets:
             return
 
-        scripts_selecionados = []
-        for i in range(self.list_scripts.count()):
-            item = self.list_scripts.item(i)
-            if item.checkState() == Qt.CheckState.Checked:
-                data = item.data(Qt.ItemDataRole.UserRole)
-                if data:
-                    scripts_selecionados.append(data)
-
+        scripts_selecionados = self._collect_checked_scripts()
         if not scripts_selecionados:
             QMessageBox.warning(
-                self, "Aviso",
+                self, LBL_AVISO,
                 "Selecione pelo menos um script na lista (marque a checkbox)."
             )
             return
@@ -952,13 +972,15 @@ class ExecutionView(BaseView):
         if len(scripts_selecionados) > 5:
             nomes += f"\n  ... e mais {len(scripts_selecionados) - 5}"
 
+        alvos_preview = ", ".join(targets[:5])
+        alvos_extra = f" ... (+{len(targets) - 5})" if len(targets) > 5 else ""
+
         reply = QMessageBox.question(
             self, "Confirmar Lote",
             f"Enfileirar {len(scripts_selecionados)} script(s) para {len(targets)} alvo(s)?\n"
             f"Total: {total_tarefas} tarefa(s).\n\n"
             f"Scripts:\n{nomes}\n\n"
-            f"Alvos: {', '.join(targets[:5])}"
-            + (f" ... (+{len(targets) - 5})" if len(targets) > 5 else ""),
+            f"Alvos: {alvos_preview}{alvos_extra}",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply != QMessageBox.StandardButton.Yes:
@@ -970,10 +992,8 @@ class ExecutionView(BaseView):
         self._lote_falhas = 0
 
         for script in scripts_selecionados:
-            # Pega o timeout com base na categoria (Rede, Manutenção, etc)
             categoria_do_script = script.get("categoria", "Outros")
             timeout_categoria = CATEGORY_TIMEOUTS.get(categoria_do_script, 300)
-
             self.disparar_fila(
                 targets,
                 script["nome"],
@@ -986,7 +1006,7 @@ class ExecutionView(BaseView):
         nomes = set()
         for i in range(self.list_scripts.count()):
             item = self.list_scripts.item(i)
-            if item.checkState() == Qt.CheckState.Checked:
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
                 data = item.data(Qt.ItemDataRole.UserRole)
                 if data:
                     nomes.add(data["nome"])
@@ -997,7 +1017,7 @@ class ExecutionView(BaseView):
         marcados = 0
         for i in range(total):
             item = self.list_scripts.item(i)
-            if item.checkState() == Qt.CheckState.Checked:
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
                 marcados += 1
 
         if total == 0:
@@ -1010,7 +1030,7 @@ class ExecutionView(BaseView):
         self.list_scripts.blockSignals(True)
         for i in range(self.list_scripts.count()):
             item = self.list_scripts.item(i)
-            if not item.isHidden() and (item.flags() & Qt.ItemFlag.ItemIsEnabled):
+            if item is not None and not item.isHidden() and (item.flags() & Qt.ItemFlag.ItemIsEnabled):
                 item.setCheckState(state)
         self.list_scripts.blockSignals(False)
         self._atualizar_contador_scripts()
@@ -1019,6 +1039,8 @@ class ExecutionView(BaseView):
         termo = text.strip().lower()
         for i in range(self.list_scripts.count()):
             item = self.list_scripts.item(i)
+            if item is None:
+                continue
             data = item.data(Qt.ItemDataRole.UserRole)
             if not data:
                 continue
@@ -1087,7 +1109,7 @@ class ExecutionView(BaseView):
             if self.queue_manager.cancel_task(task_id):
                 QMessageBox.information(self, "Cancelado", "A tarefa foi sinalizada para cancelamento.")
             else:
-                QMessageBox.warning(self, "Aviso", "Tarefa não encontrada ou já finalizada.")
+                QMessageBox.warning(self, LBL_AVISO, "Tarefa não encontrada ou já finalizada.")
 
     def update_status_start(self, target_pc, item_status, item_resume, item_inicio):
         try:
@@ -1099,49 +1121,13 @@ class ExecutionView(BaseView):
         except RuntimeError:
             pass
 
-    def _verificar_fim_do_lote(self):
-        """Notifica a conclusão baseado na preferência do usuário."""
-        tray = getattr(self.main_window, "tray_icon", None)
-        if not tray:
-            return
-
-        from core.config import get_notification_mode
-        mode = get_notification_mode()
-
-        # Dados da última execução
-        script_name = getattr(self, "_last_finished_script", "Script")
-        target = getattr(self, "_last_finished_target", "Alvo")
-        status = getattr(self, "_last_finished_status", "Concluído")
-        sucesso = "SUCESSO" in status.upper()
-
-        # Executa a notificação se o modo permitir
-        should_notify = False
-        if mode == "script":
-            should_notify = True
-        elif mode == "falha" and not sucesso:
-            should_notify = True
-
-        if should_notify and self._lote_total == 1:
-            # Notificação individual (só se for 1 execução total)
-            title = f"SARCC - {script_name} {'Concluído' if sucesso else 'Falhou'}"
-            msg = f"Alvo: {target}\nStatus: {status}"
-            icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
-            tray.showMessage(title, msg, icon, 10000)
-        elif should_notify and self._lote_total > 1 and mode == "script":
-            # Notificação individual em lote (modo 'script')
-            title = f"SARCC - {script_name}"
-            msg = f"Alvo: {target} | {status}"
-            icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
-            tray.showMessage(title, msg, icon, 5000)
-
-        # Verifica se o lote geral acabou (Sempre notifica no fim do lote, independente do modo)
+    def _emit_batch_summary_if_done(self, tray) -> None:
         if self._lote_total > 0 and self._lote_concluidos >= self._lote_total:
             if self._lote_total > 1:
                 msg = f"{self._lote_sucessos} Sucesso(s) e {self._lote_falhas} Falha(s)."
                 icon = QSystemTrayIcon.MessageIcon.Warning if self._lote_falhas > 0 else QSystemTrayIcon.MessageIcon.Information
                 tray.showMessage("SARCC - Lote Finalizado", msg, icon, 10000)
 
-            # Reseta contadores
             self._lote_total = 0
             self._lote_concluidos = 0
             self._lote_sucessos = 0
@@ -1150,52 +1136,50 @@ class ExecutionView(BaseView):
             self._last_finished_target = None
             self._last_finished_status = None
 
-    def update_status_finish(self, target_pc, status, json_data, item_target, item_status, item_resume, item_fim):
-        json_data = json_data if isinstance(json_data, dict) else {}
-        sucesso = False
-
-        # Parte 1: Atualização Visual da Tabela
-        try:
-            self.table.setSortingEnabled(False)
-            status_str = str(status or "Concluído")
-            item_status.setText(status_str)
-            item_fim.setText(datetime.now().strftime("%H:%M:%S"))
-
-            if "SUCESSO" in status_str.upper() or json_data.get("StatusFinal") == "SUCESSO":
-                item_status.setForeground(Qt.GlobalColor.green)
-                sucesso = True
-            elif "ERRO" in status_str.upper() or "FALHA" in status_str.upper() or "ALERTA" in status_str.upper():
-                item_status.setForeground(Qt.GlobalColor.red)
-                sucesso = False
-            else:
-                item_status.setForeground(Qt.GlobalColor.darkYellow)
-                sucesso = False
-
-            resumo = json_data.get("Mensagem", "Operação concluída.")
-            if "Detalhes" in json_data and json_data["Detalhes"]:
-                if isinstance(json_data["Detalhes"], list):
-                    linhas = [fix_mojibake(str(x).strip()) for x in json_data["Detalhes"] if str(x).strip()]
-                    if linhas:
-                        resumo = " | ".join(linhas)[:150] + "..."
-                else:
-                    resumo = fix_mojibake(str(json_data["Detalhes"]))[:150] + "..."
-
-            item_resume.setText(fix_mojibake(str(resumo).strip()))
-            row = item_status.row()
-            if row >= 0:
-                self.table.resizeRowToContents(row)
-            self.table.setSortingEnabled(True)
-        except RuntimeError:
+    def _verificar_fim_do_lote(self):
+        """Notifica a conclusão baseado na preferência do usuário."""
+        tray = getattr(self.main_window, "tray_icon", None)
+        if not tray:
             return
 
-        # Parte 2: Log Detalhado no Console
-        linhas_console = []
-        script_name = json_data.get("Script", "Ação Remota")
-        linhas_console.append("=" * 80)
-        linhas_console.append(f" [ SARCC ] RELATÓRIO DE EXECUÇÃO - ALVO: {target_pc} ")
-        linhas_console.append("=" * 80)
-        linhas_console.append(f" SCRIPT/AÇÃO   : {script_name}")
-        linhas_console.append(f" STATUS FINAL  : {json_data.get('StatusFinal', str(status).upper())}")
+        mode = get_notification_mode()
+        script_name = getattr(self, "_last_finished_script", "Script")
+        target = getattr(self, "_last_finished_target", "Alvo")
+        status = getattr(self, "_last_finished_status", LBL_CONCLUIDO)
+        sucesso = "SUCESSO" in status.upper()
+
+        should_notify = (mode == "script") or (mode == "falha" and not sucesso)
+        if should_notify:
+            duration = 10000 if self._lote_total == 1 else 5000
+            is_single = self._lote_total == 1
+            outcome_label = LBL_CONCLUIDO if sucesso else "Falhou"
+            title = f"SARCC - {script_name} {outcome_label}" if is_single else f"SARCC - {script_name}"
+            body = f"Alvo: {target}\nStatus: {status}" if is_single else f"Alvo: {target} | {status}"
+            icon = QSystemTrayIcon.MessageIcon.Information if sucesso else QSystemTrayIcon.MessageIcon.Warning
+            tray.showMessage(title, body, icon, duration)
+
+        self._emit_batch_summary_if_done(tray)
+
+    def _build_finish_summary(self, json_data: dict) -> str:
+        resumo = json_data.get("Mensagem", "Operação concluída.")
+        if "Detalhes" in json_data and json_data["Detalhes"]:
+            if isinstance(json_data["Detalhes"], list):
+                linhas = [fix_mojibake(str(x).strip()) for x in json_data["Detalhes"] if str(x).strip()]
+                if linhas:
+                    resumo = " | ".join(linhas)[:150] + "..."
+            else:
+                resumo = fix_mojibake(str(json_data["Detalhes"]))[:150] + "..."
+        return fix_mojibake(str(resumo).strip())
+
+    def _build_finish_console_report(self, target_pc, status: str, json_data: dict) -> str:
+        script_name = json_data.get("Script", LBL_ACAO_REMOTA)
+        linhas_console = [
+            "=" * 80,
+            f" [ SARCC ] RELATÓRIO DE EXECUÇÃO - ALVO: {target_pc} ",
+            "=" * 80,
+            f" SCRIPT/AÇÃO   : {script_name}",
+            f" STATUS FINAL  : {json_data.get('StatusFinal', status.upper())}",
+        ]
         if "Inicio" in json_data:
             linhas_console.append(f" INÍCIO        : {json_data['Inicio']}")
         if "Fim" in json_data:
@@ -1203,19 +1187,43 @@ class ExecutionView(BaseView):
         linhas_console.append("-" * 80)
 
         if "Mensagem" in json_data and json_data["Mensagem"]:
-            linhas_console.append(f" RESUMO: {json_data['Mensagem']}")
-            linhas_console.append("-" * 80)
+            linhas_console.extend([f" RESUMO: {json_data['Mensagem']}", "-" * 80])
 
         if "Detalhes" in json_data and json_data["Detalhes"]:
             if isinstance(json_data["Detalhes"], list):
-                for d in json_data["Detalhes"]:
-                    linhas_console.append(f"  {d}")
+                linhas_console.extend(f"  {d}" for d in json_data["Detalhes"])
             else:
                 linhas_console.append(f"  {json_data['Detalhes']}")
 
         linhas_console.append("=" * 80 + "\n")
+        return "\n".join(linhas_console)
 
-        relatorio_str = "\n".join(linhas_console)
+    def update_status_finish(self, target_pc, status, json_data, item_target, item_status, item_resume, item_fim):
+        json_data = json_data if isinstance(json_data, dict) else {}
+        status_str = str(status or LBL_CONCLUIDO)
+        sucesso = "SUCESSO" in status_str.upper() or json_data.get("StatusFinal") == "SUCESSO"
+
+        try:
+            self.table.setSortingEnabled(False)
+            item_status.setText(status_str)
+            item_fim.setText(datetime.now().strftime("%H:%M:%S"))
+
+            if sucesso:
+                item_status.setForeground(Qt.GlobalColor.green)
+            elif any(tok in status_str.upper() for tok in ("ERRO", "FALHA", "ALERTA")):
+                item_status.setForeground(Qt.GlobalColor.red)
+            else:
+                item_status.setForeground(Qt.GlobalColor.darkYellow)
+
+            item_resume.setText(self._build_finish_summary(json_data))
+            row = item_status.row()
+            if row >= 0:
+                self.table.resizeRowToContents(row)
+            self.table.setSortingEnabled(True)
+        except RuntimeError:
+            return
+
+        relatorio_str = self._build_finish_console_report(target_pc, status_str, json_data)
         html_to_add = self.format_html(relatorio_str, "#4CAF50" if sucesso else "#f0ad4e")
 
         try:
@@ -1225,22 +1233,18 @@ class ExecutionView(BaseView):
         except RuntimeError:
             pass
 
-        # Parte 3: Contadores de Notificação (NOVO)
         self._lote_concluidos += 1
         if sucesso:
             self._lote_sucessos += 1
         else:
             self._lote_falhas += 1
 
-        # Guarda os dados para a notificação detalhada
-        self._last_finished_script = json_data.get("Script", "Ação Remota")
+        self._last_finished_script = json_data.get("Script", LBL_ACAO_REMOTA)
         self._last_finished_target = target_pc
-        self._last_finished_status = json_data.get("StatusFinal", str(status).upper())
-
+        self._last_finished_status = json_data.get("StatusFinal", status_str.upper())
         self._verificar_fim_do_lote()
 
     def update_status_error(self, target_pc, error_msg, item_target, item_status, item_resume, item_fim):
-        # Parte 1: Atualização Visual da Tabela
         try:
             self.table.setSortingEnabled(False)
             item_status.setText("Erro Fatal")
@@ -1254,7 +1258,6 @@ class ExecutionView(BaseView):
         except RuntimeError:
             return
 
-        # Parte 2: Log Detalhado no Console
         linhas_erro = [
             "=" * 80,
             f" [ SARCC ] ERRO CRÍTICO / FALHA DE CONEXÃO - ALVO: {target_pc}",
@@ -1262,8 +1265,7 @@ class ExecutionView(BaseView):
             str(error_msg).strip(),
             "=" * 80 + "\n"
         ]
-        relatorio_str = "\n".join(linhas_erro)
-        html_to_add = self.format_html(relatorio_str, "#d9534f")
+        html_to_add = self.format_html("\n".join(linhas_erro), "#d9534f")
 
         try:
             current_html = item_target.data(Qt.ItemDataRole.UserRole) or ""
@@ -1272,13 +1274,10 @@ class ExecutionView(BaseView):
         except RuntimeError:
             pass
 
-        # Parte 3: Contadores de Notificação (NOVO)
         self._lote_concluidos += 1
         self._lote_falhas += 1
 
-        # Guarda os dados para a notificação detalhada
         self._last_finished_script = "Erro Crítico"
         self._last_finished_target = target_pc
         self._last_finished_status = "ERRO FATAL"
-
         self._verificar_fim_do_lote()

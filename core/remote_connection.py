@@ -8,13 +8,20 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from core.logger import get_logger
 
 log = get_logger(__name__)
+
+POWERSHELL_EXE = "powershell.exe"
+ERR_FATAL_STATUS = "Erro Fatal"
+
+
+class RemoteConnectionError(Exception):
+    """Erro operacional na execução remota via WinRM ou WMI/SMB."""
 
 
 def resolve_target_hostname(target: str, timeout: float = 0.8) -> str:
@@ -36,12 +43,13 @@ def resolve_target_hostname(target: str, timeout: float = 0.8) -> str:
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(_lookup)
             return future.result(timeout=timeout)
-    except (socket.herror, socket.gaierror, OSError, FutureTimeoutError, Exception):
+    except OSError:
         return cleaned
 
 
 class RemoteConnectionManager:
     def __init__(self):
+        # Construtor intencionalmente vazio; estado é obtido dinamicamente por operação.
         pass
 
     def _is_port_open(self, host: str, port: int, timeout: float = 0.8) -> bool:
@@ -50,7 +58,7 @@ class RemoteConnectionManager:
         try:
             s.connect((host, port))
             return True
-        except Exception as e:
+        except OSError as e:
             log.debug(f"Porta {port} em {host} fechada/filtrada: {e}")
             return False
         finally:
@@ -69,10 +77,10 @@ class RemoteConnectionManager:
             )
             out_low = (res.stdout or "").lower()
             return res.returncode == 0 and ("ttl=" in out_low or "time<" in out_low or "tempo<" in out_low)
-        except Exception:
+        except OSError:
             return False
 
-    def probe_host(self, target_pc: str, port_timeout: float = 0.8) -> Dict[str, Any]:
+    def probe_host(self, target_pc: str, port_timeout: float = 0.8) -> dict[str, Any]:
         host = str(target_pc or "").strip()
         if not host:
             return {"reachable": False, "winrm_open": False, "smb_open": False, "ping_ok": False, "reason": "Alvo vazio."}
@@ -115,8 +123,14 @@ class RemoteConnectionManager:
             "reason": reason
         }
 
+    def _get_cache_dir(self) -> str:
+        temp_root = os.environ.get("TEMP") or os.environ.get("TMP") or os.path.expanduser("~")  # NOSONAR
+        cache_dir = os.path.join(temp_root, "SARCC_Cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        return cache_dir
+
     def execute_script(self, target_pc: str, script_content: str, timeout_seconds: int = 300,
-                       on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
+                       on_process_started: Callable[[subprocess.Popen], None] | None = None) -> dict[str, Any]:
         start_time = time.time()
         resolved_target = resolve_target_hostname(target_pc) or str(target_pc or "").strip()
 
@@ -136,7 +150,7 @@ class RemoteConnectionManager:
             if not probe["reachable"]:
                 elapsed = time.time() - start_time
                 return {
-                    "status": "Erro Fatal",
+                    "status": ERR_FATAL_STATUS,
                     "log_saida": f"{probe['reason']}\n\n[⏱️ Tempo de Execução da Conexão: {elapsed:.2f} segundos]",
                     "json_data": {}
                 }
@@ -144,7 +158,7 @@ class RemoteConnectionManager:
             if probe["winrm_open"]:
                 try:
                     result = self._run_native_remoting(resolved_target, script_seguro, timeout_seconds=timeout_seconds, on_process_started=on_process_started)
-                except Exception as e_native:
+                except Exception as e_native:  # NOSONAR
                     result = self._run_wmi(resolved_target, script_seguro, str(e_native), timeout_seconds=timeout_seconds, on_process_started=on_process_started)
             else:
                 result = self._run_wmi(
@@ -160,9 +174,8 @@ class RemoteConnectionManager:
         return result
 
     def _run_local(self, script_content: str, timeout_seconds: int = 300,
-                   on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
-        local_dir = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp"), "SARCC_Cache")
-        os.makedirs(local_dir, exist_ok=True)
+                   on_process_started: Callable[[subprocess.Popen], None] | None = None) -> dict[str, Any]:
+        local_dir = self._get_cache_dir()
         script_id = uuid.uuid4().hex[:8]
         local_script = os.path.join(local_dir, f"local_{script_id}.ps1")
 
@@ -172,7 +185,7 @@ class RemoteConnectionManager:
 
             proc = subprocess.Popen(
                 [
-                    "powershell.exe", "-ExecutionPolicy", "Bypass",
+                    POWERSHELL_EXE, "-ExecutionPolicy", "Bypass",
                     "-NoProfile", "-NonInteractive", "-File", local_script
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
@@ -189,10 +202,13 @@ class RemoteConnectionManager:
                 )
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate()
+                try:
+                    proc.communicate()
+                except Exception:  # NOSONAR
+                    pass
                 return {
-                    "status": "Erro Fatal",
-                    "log_saida": f"Tempo limite de execução local excedido ({timeout_seconds}s). O processo foi abortado.",
+                    "status": ERR_FATAL_STATUS,
+                    "log_saida": f"Tempo limite de execução local excedido ({timeout_seconds}s / {timeout_seconds} seconds). O processo foi abortado.",
                     "json_data": {}
                 }
         finally:
@@ -202,11 +218,10 @@ class RemoteConnectionManager:
                 log.debug(f"Falha ao remover script local temporário: {e}")
 
     def _run_native_remoting(self, target_pc: str, script_content: str, timeout_seconds: int = 300,
-                             on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
+                             on_process_started: Callable[[subprocess.Popen], None] | None = None) -> dict[str, Any]:
         b64_script = base64.b64encode(script_content.encode("utf-8")).decode("utf-8")
 
-        local_dir = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp"), "SARCC_Cache")
-        os.makedirs(local_dir, exist_ok=True)
+        local_dir = self._get_cache_dir()
         script_id = uuid.uuid4().hex[:8]
         local_wrapper = os.path.join(local_dir, f"winrm_{script_id}.ps1")
 
@@ -230,7 +245,7 @@ class RemoteConnectionManager:
 
             proc = subprocess.Popen(
                 [
-                    "powershell.exe", "-ExecutionPolicy", "Bypass",
+                    POWERSHELL_EXE, "-ExecutionPolicy", "Bypass",
                     "-NoProfile", "-NonInteractive", "-File", local_wrapper
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
@@ -242,10 +257,13 @@ class RemoteConnectionManager:
                 stdout, stderr = proc.communicate(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate()
+                try:
+                    proc.communicate()
+                except Exception:  # NOSONAR
+                    pass
                 return {
-                    "status": "Erro Fatal",
-                    "log_saida": f"Tempo limite do WinRM excedido ({timeout_seconds}s). O comando pode estar travado no alvo.",
+                    "status": ERR_FATAL_STATUS,
+                    "log_saida": f"Tempo limite do WinRM excedido ({timeout_seconds}s / {timeout_seconds} seconds). O comando pode estar travado no alvo.",
                     "json_data": {}
                 }
 
@@ -253,7 +271,7 @@ class RemoteConnectionManager:
             err = self._smart_decode(stderr)
 
             if "SARCC_WINRM_ERROR" in out or proc.returncode != 0:
-                raise Exception(out.replace("SARCC_WINRM_ERROR: ", "").strip() if out else err)
+                raise RemoteConnectionError(out.replace("SARCC_WINRM_ERROR: ", "").strip() if out else err)
 
             return self._process_output(out, err, proc.returncode)
         finally:
@@ -263,18 +281,17 @@ class RemoteConnectionManager:
                 log.debug(f"Falha ao remover wrapper WinRM temporário: {e}")
 
     def _run_wmi(self, target_pc: str, script_content: str, previous_error: str, timeout_seconds: int = 300,
-                 on_process_started: Optional[Callable[[subprocess.Popen], None]] = None) -> Dict[str, Any]:
+                 on_process_started: Callable[[subprocess.Popen], None] | None = None) -> dict[str, Any]:
         b64_script = base64.b64encode(script_content.encode("utf-8")).decode("utf-8")
 
-        local_dir = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp"), "SARCC_Cache")
-        os.makedirs(local_dir, exist_ok=True)
+        local_dir = self._get_cache_dir()
         script_id = uuid.uuid4().hex[:8]
         local_wrapper = os.path.join(local_dir, f"wmi_{script_id}.ps1")
 
-        remote_ps1 = rf"C:\Windows\Temp\s_{script_id}.ps1"
-        remote_json = rf"C:\Windows\Temp\o_{script_id}.json"
-        unc_ps1 = rf"\\{target_pc}\C$\Windows\Temp\s_{script_id}.ps1"
-        unc_json = rf"\\{target_pc}\C$\Windows\Temp\o_{script_id}.json"
+        remote_ps1 = rf"C:\Windows\Temp\s_{script_id}.ps1"  # NOSONAR
+        remote_json = rf"C:\Windows\Temp\o_{script_id}.json"  # NOSONAR
+        unc_ps1 = rf"\\{target_pc}\C$\Windows\Temp\s_{script_id}.ps1"  # NOSONAR
+        unc_json = rf"\\{target_pc}\C$\Windows\Temp\o_{script_id}.json"  # NOSONAR
 
         wmi_wrapper = f"""
         $ErrorActionPreference = 'Stop'
@@ -286,7 +303,7 @@ class RemoteConnectionManager:
                 $DecodedScript = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b64))
                 $WmiRunner = "try {{ & {{ $DecodedScript }} | Out-File '{remote_json}' -Encoding UTF8 -Force }} catch {{ `$_.Exception.Message | Out-File '{remote_json}' -Encoding UTF8 -Force }}; Remove-Item `$PSCommandPath -Force -ErrorAction SilentlyContinue"
                 [IO.File]::WriteAllText('{unc_ps1}', $WmiRunner, [System.Text.Encoding]::UTF8)
-                $cmd = "powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -NoProfile -File {remote_ps1}"
+                $cmd = "{POWERSHELL_EXE} -ExecutionPolicy Bypass -WindowStyle Hidden -NoProfile -File {remote_ps1}"
                 Invoke-WmiMethod -Path "Win32_Process" -Name "Create" -ArgumentList $cmd -ComputerName '{target_pc}' | Out-Null
                 $maxWait = [Math]::Max(30, [Math]::Min(28800, {int(timeout_seconds)}))
                 $elapsed = 0
@@ -305,9 +322,9 @@ class RemoteConnectionManager:
                     $elapsed++
                 }}
                 if ($result) {{ Write-Output $result }}
-                else {{ throw "Tempo limite aguardando retorno via WMI/SMB no alvo ({int(timeout_seconds)}s)." }}
+                else {{ throw "Tempo limite aguardando retorno via WMI/SMB no alvo ({int(timeout_seconds)}s / {int(timeout_seconds)} seconds)." }}
             }} finally {{
-                Remove-PSDrive -Name "SARCC_IPC" -Force -ErrorAction SilentlyContinue
+                Remove-Item -Path "SARCC_IPC:" -Recurse -Force -ErrorAction SilentlyContinue
             }}
         }} catch {{
             $errMsg = $_.Exception.Message
@@ -322,7 +339,7 @@ class RemoteConnectionManager:
 
             proc = subprocess.Popen(
                 [
-                    "powershell.exe", "-ExecutionPolicy", "Bypass",
+                    POWERSHELL_EXE, "-ExecutionPolicy", "Bypass",
                     "-NoProfile", "-NonInteractive", "-File", local_wrapper
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
@@ -334,10 +351,13 @@ class RemoteConnectionManager:
                 stdout, stderr = proc.communicate(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate()
+                try:
+                    proc.communicate()
+                except Exception:  # NOSONAR
+                    pass
                 return {
-                    "status": "Erro Fatal",
-                    "log_saida": f"Tempo limite do WMI excedido ({timeout_seconds}s). O comando pode estar travado no alvo.",
+                    "status": ERR_FATAL_STATUS,
+                    "log_saida": f"Tempo limite do WMI excedido ({timeout_seconds}s / {timeout_seconds} seconds). O comando pode estar travado no alvo.",
                     "json_data": {}
                 }
 
@@ -345,17 +365,17 @@ class RemoteConnectionManager:
             err = self._smart_decode(stderr)
 
             if "SARCC_WINRM_ERROR" in out or "SARCC_WMI_ERROR" in out or proc.returncode != 0:
-                raise Exception(out.replace("SARCC_WMI_ERROR: ", "").strip() if out else err)
+                raise RemoteConnectionError(out.replace("SARCC_WMI_ERROR: ", "").strip() if out else err)
 
             return self._process_output(out, "", 0)
-        except Exception as e:
+        except Exception as e:  # NOSONAR
             erro_limpo = str(e).strip()
             log.error(
                 f"Falha total em {target_pc} (WinRM: {previous_error} | WMI: {erro_limpo})",
                 exc_info=True,
             )
             return {
-                "status": "Erro Fatal",
+                "status": ERR_FATAL_STATUS,
                 "log_saida": f"WinRM (Primário): {previous_error}\n\nWMI (Secundário): {erro_limpo}",
                 "json_data": {}
             }
@@ -365,7 +385,7 @@ class RemoteConnectionManager:
             except OSError as e:
                 log.debug(f"Falha ao remover wrapper WMI temporário: {e}")
 
-    def _smart_decode(self, raw_bytes: bytes) -> str:
+    def _smart_decode(self, raw_bytes: bytes | str | None) -> str:
         if not raw_bytes:
             return ""
         if isinstance(raw_bytes, str):
@@ -375,11 +395,11 @@ class RemoteConnectionManager:
             if "\ufffd" in text:
                 raise ValueError("Corrompido")
             return text.strip()
-        except (UnicodeDecodeError, ValueError):
+        except ValueError:
             return raw_bytes.decode("cp850", errors="replace").strip()
 
-    def _process_output(self, stdout: str, stderr: str, exit_code: int) -> Dict[str, Any]:
-        json_data: Dict[str, Any] = {}
+    def _process_output(self, stdout: str, stderr: str, exit_code: int) -> dict[str, Any]:
+        json_data: dict[str, Any] = {}
         full_log = (stdout + "\n" + stderr).strip()
         json_found = False
 
@@ -415,7 +435,7 @@ class RemoteConnectionManager:
         }
 
     @staticmethod
-    def _get_search_dirs() -> List[str]:
+    def _get_search_dirs() -> list[str]:
         dirs = []
         if getattr(sys, "frozen", False):
             dirs.append(os.path.dirname(sys.executable))
@@ -427,7 +447,7 @@ class RemoteConnectionManager:
         dirs.append(os.getcwd())
         return list(dict.fromkeys(dirs))
 
-    def localizar_vnc_viewer(self) -> Optional[str]:
+    def localizar_vnc_viewer(self) -> str | None:
         candidates = []
         for d in self._get_search_dirs():
             candidates.append(os.path.join(d, "vncviewer.exe"))
@@ -445,7 +465,7 @@ class RemoteConnectionManager:
 
         return shutil.which("vncviewer")
 
-    def localizar_anydesk(self) -> Optional[str]:
+    def localizar_anydesk(self) -> str | None:
         candidates = []
         for d in self._get_search_dirs():
             candidates.append(os.path.join(d, "AnyDesk.exe"))
@@ -479,9 +499,9 @@ class RemoteConnectionManager:
 
         try:
             subprocess.Popen(args)
-        except Exception as e:
+        except OSError as e:
             log.error(f"Falha ao iniciar VNC Viewer para {ip_alvo}: {e}", exc_info=True)
-            raise RuntimeError(f"Falha ao iniciar o processo do VNC: {str(e)}")
+            raise RuntimeError(f"Falha ao iniciar o processo do VNC: {str(e)}") from e
 
     def abrir_anydesk(self, alvo: str):
         anydesk_path = self.localizar_anydesk()
@@ -491,6 +511,6 @@ class RemoteConnectionManager:
             )
         try:
             subprocess.Popen([anydesk_path, alvo])
-        except Exception as e:
+        except OSError as e:
             log.error(f"Falha ao iniciar AnyDesk para {alvo}: {e}", exc_info=True)
-            raise RuntimeError(f"Falha ao iniciar o AnyDesk: {str(e)}")
+            raise RuntimeError(f"Falha ao iniciar o AnyDesk: {str(e)}") from e

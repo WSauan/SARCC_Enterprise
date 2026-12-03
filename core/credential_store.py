@@ -19,7 +19,7 @@ log = get_logger(__name__)
 
 # --- DPAPI via ctypes (sem pywin32) ---
 
-class _DATA_BLOB(ctypes.Structure):
+class _DataBlob(ctypes.Structure):
     _fields_ = [
         ("cbData", wintypes.DWORD),
         ("pbData", ctypes.POINTER(ctypes.c_char)),
@@ -30,29 +30,29 @@ _crypt32 = ctypes.windll.crypt32
 _kernel32 = ctypes.windll.kernel32
 
 _crypt32.CryptProtectData.argtypes = [
-    ctypes.POINTER(_DATA_BLOB),
+    ctypes.POINTER(_DataBlob),
     wintypes.LPCWSTR,
-    ctypes.POINTER(_DATA_BLOB),
+    ctypes.POINTER(_DataBlob),
     ctypes.c_void_p,
     ctypes.c_void_p,
     wintypes.DWORD,
-    ctypes.POINTER(_DATA_BLOB),
+    ctypes.POINTER(_DataBlob),
 ]
 _crypt32.CryptProtectData.restype = wintypes.BOOL
 
 _crypt32.CryptUnprotectData.argtypes = [
-    ctypes.POINTER(_DATA_BLOB),
+    ctypes.POINTER(_DataBlob),
     ctypes.POINTER(wintypes.LPWSTR),
-    ctypes.POINTER(_DATA_BLOB),
+    ctypes.POINTER(_DataBlob),
     ctypes.c_void_p,
     ctypes.c_void_p,
     wintypes.DWORD,
-    ctypes.POINTER(_DATA_BLOB),
+    ctypes.POINTER(_DataBlob),
 ]
 _crypt32.CryptUnprotectData.restype = wintypes.BOOL
 
 
-def _blob_to_bytes(blob: _DATA_BLOB) -> bytes:
+def _blob_to_bytes(blob: _DataBlob) -> bytes:
     data = ctypes.string_at(blob.pbData, blob.cbData)
     _kernel32.LocalFree(blob.pbData)
     return data
@@ -60,8 +60,8 @@ def _blob_to_bytes(blob: _DATA_BLOB) -> bytes:
 
 def _dpapi_encrypt(plaintext: bytes) -> bytes:
     buf = ctypes.create_string_buffer(plaintext, len(plaintext))
-    in_blob = _DATA_BLOB(len(plaintext), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
-    out_blob = _DATA_BLOB()
+    in_blob = _DataBlob(len(plaintext), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DataBlob()
     ok = _crypt32.CryptProtectData(
         ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
     )
@@ -72,8 +72,8 @@ def _dpapi_encrypt(plaintext: bytes) -> bytes:
 
 def _dpapi_decrypt(ciphertext: bytes) -> bytes:
     buf = ctypes.create_string_buffer(ciphertext, len(ciphertext))
-    in_blob = _DATA_BLOB(len(ciphertext), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
-    out_blob = _DATA_BLOB()
+    in_blob = _DataBlob(len(ciphertext), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DataBlob()
     ok = _crypt32.CryptUnprotectData(
         ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
     )
@@ -115,7 +115,7 @@ class CredentialStore:
         return os.path.join(store_dir, "credentials.dat")
 
     @classmethod
-    def save(cls, user: str, password: str, vnc_pass: str = None) -> bool:
+    def save(cls, user: str, password: str, vnc_pass: str | None = None) -> bool:
         try:
             payload = json.dumps({
                 "user": user,
@@ -134,7 +134,7 @@ class CredentialStore:
             return False
 
     @classmethod
-    def load(cls):
+    def load(cls) -> dict | None:
         path = cls._store_path()
         if not os.path.exists(path):
             return None

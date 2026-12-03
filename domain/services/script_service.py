@@ -49,6 +49,30 @@ class ScriptService:
                 updated += 1
         return created, updated
 
+    def move_scripts_to_category(self, scripts: List[Dict[str, Any]], target_category: str) -> int:
+        """Move um ou mais scripts para uma nova categoria no banco. Retorna a quantidade movida."""
+        clean_category = (target_category or "").strip()
+        if not clean_category:
+            return 0
+
+        moved = 0
+        for item in scripts:
+            script_id = item.get("id")
+            if script_id is None:
+                continue
+            current_cat = (item.get("categoria") or "Outros").strip()
+            if current_cat == clean_category:
+                continue
+            self.repo.update(
+                script_id,
+                item.get("nome", ""),
+                item.get("descricao") or "",
+                clean_category,
+                item.get("conteudo") or "",
+            )
+            moved += 1
+        return moved
+
     @staticmethod
     def export_to_directory(scripts: List[Dict[str, Any]], dest_dir: str | Path) -> int:
         """Exporta múltiplos scripts para arquivos .ps1 numa pasta de destino."""

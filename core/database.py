@@ -1,11 +1,12 @@
 import os
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta
 
 
 class DatabaseManager:
-    def __init__(self, db_path=None):
+    def __init__(self, db_path: str | os.PathLike | None = None):
         """
         Args:
             db_path: caminho do arquivo SQLite. Se None, usa o padrão
@@ -14,9 +15,11 @@ class DatabaseManager:
         """
         if db_path is None:
             from core.config import get_db_path
-            db_path = get_db_path()
+            resolved_path: str | os.PathLike = get_db_path()
+        else:
+            resolved_path = db_path
 
-        self.db_path = str(db_path)
+        self.db_path = str(resolved_path)
 
         # Garante que o diretório-pai existe (evita makedirs("") quando
         # db_path é um nome simples tipo "sarcc.db").
@@ -134,8 +137,6 @@ class DatabaseManager:
             conn.commit()
 
     def _execute_with_retry(self, operation, max_attempts: int = 4, base_delay: float = 0.15):
-        import time
-
         for attempt in range(1, max_attempts + 1):
             try:
                 return operation()
@@ -161,7 +162,7 @@ class DatabaseManager:
 
         self._execute_with_retry(_insert)
 
-    def get_setting(self, key: str, default: str = None) -> str:
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
         """Retorna o valor de uma configuração salva no banco."""
         with self.get_connection() as conn:
             cursor = conn.cursor()

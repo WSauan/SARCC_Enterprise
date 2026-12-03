@@ -39,14 +39,35 @@ from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTab
 from infrastructure.repositories.execution_repository import ExecutionRepository
 
 REBOOT_EVENT_IDS = "41,6008,1074,6006,6009,1001"
+MSG_WARNING = "Aviso"
+MSG_TARGET_REQUIRED = "Informe o computador alvo."
+FIELD_DATA_HORA = "Data/Hora"
+FIELD_NIVEL = "Nível"
+STR_CRITICO = "crítico"
+STYLE_INPUT_PAD = "padding: 0 10px;"
+LABEL_CUSTOM_RANGE = "Intervalo de data/hora (De / Até)"
+MOD_PRINTERS = "[Gerenciador] Impressoras"
+
+
+def _row_to_csv_values(table, row: int) -> list[str]:
+    row_vals: list[str] = []
+    for col in range(table.columnCount()):
+        item = table.item(row, col)
+        if item is None:
+            row_vals.append("")
+            continue
+        edit_val = item.data(Qt.ItemDataRole.EditRole)
+        raw_val = edit_val if edit_val is not None else item.text()
+        row_vals.append(fix_mojibake(str(raw_val)))
+    return row_vals
 
 
 def export_qtable_to_csv(table, file_path: str) -> int:
     """Exporta as linhas visíveis de um QTableWidget para CSV compatível com Excel (UTF-8 BOM + ';')."""
-    headers = []
+    headers: list[str] = []
     for col in range(table.columnCount()):
         h_item = table.horizontalHeaderItem(col)
-        headers.append(h_item.text() if h_item else f"Coluna_{col}")
+        headers.append(h_item.text() if h_item is not None else f"Coluna_{col}")
 
     exported_rows = 0
     with open(file_path, "w", newline="", encoding="utf-8-sig") as f:
@@ -56,12 +77,7 @@ def export_qtable_to_csv(table, file_path: str) -> int:
         for row in range(table.rowCount()):
             if table.isRowHidden(row):
                 continue
-            row_vals = []
-            for col in range(table.columnCount()):
-                item = table.item(row, col)
-                val = item.data(Qt.ItemDataRole.EditRole) if item and item.data(Qt.ItemDataRole.EditRole) is not None else (item.text() if item else "")
-                row_vals.append(fix_mojibake(str(val)))
-            writer.writerow(row_vals)
+            writer.writerow(_row_to_csv_values(table, row))
             exported_rows += 1
 
     return exported_rows
@@ -98,7 +114,11 @@ def build_warranty_report_text(
         f" Local/Descrição : {fix_mojibake(str(hw.get('ComputerDesc', 'N/A')))}",
         f" Sistema Operac. : {fix_mojibake(str(hw.get('OSVersion', 'N/A')))}",
         f" Uptime Atual    : {fix_mojibake(str(hw.get('Uptime', 'N/A')))}",
-        f" Armazenamento  : {fix_mojibake(str(hw.get('DiskType', 'N/A')))} | S.M.A.R.T.: {fix_mojibake(str(hw.get('DiskSmart', 'N/A')))} | Livre C:: {fix_mojibake(str(hw.get('DiskFree', 'N/A')))} GB",
+        (
+            f" Armazenamento  : {fix_mojibake(str(hw.get('DiskType', 'N/A')))} | "
+            f"S.M.A.R.T.: {fix_mojibake(str(hw.get('DiskSmart', 'N/A')))} | "
+            f"Livre C:: {fix_mojibake(str(hw.get('DiskFree', 'N/A')))} GB"
+        ),
         "-" * 84,
         f" OCORRÊNCIAS REGISTRADAS ({len(ev_list)} evento(s))",
         "-" * 84,
@@ -168,6 +188,17 @@ def normalize_printer_status(raw_status) -> tuple[str, Qt.GlobalColor | None]:
     return (s if s else "Desconhecido"), None
 
 
+def _get_level_color(event_data):
+    nivel = fix_mojibake(str(event_data.get(FIELD_NIVEL, ""))).lower()
+    if "critical" in nivel or STR_CRITICO in nivel or "critico" in nivel:
+        return "#f44336"
+    if "error" in nivel or "erro" in nivel:
+        return "#f0ad4e"
+    if "warning" in nivel or "aviso" in nivel:
+        return "#ffc107"
+    return "#e0e0e0"
+
+
 class EventDetailDialog(QDialog):
     def __init__(self, event_data, parent=None):
         super().__init__(parent)
@@ -188,13 +219,13 @@ class EventDetailDialog(QDialog):
             lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             return lbl
 
-        info_grid.addWidget(mk_label("Data/Hora", event_data.get("Data", "N/A")), 0, 0)
+        info_grid.addWidget(mk_label(FIELD_DATA_HORA, event_data.get("Data", "N/A")), 0, 0)
         info_grid.addWidget(
             mk_label("Log", event_data.get("LogName", event_data.get("Log", "N/A"))),
             0, 1,
         )
         info_grid.addWidget(
-            mk_label("Nível", event_data.get("Nivel", "N/A"), _get_level_color(event_data)),
+            mk_label(FIELD_NIVEL, event_data.get(FIELD_NIVEL, "N/A"), _get_level_color(event_data)),
             1, 0,
         )
         info_grid.addWidget(mk_label("Fonte", event_data.get("Fonte", "N/A")), 1, 1)
@@ -228,19 +259,10 @@ class EventDetailDialog(QDialog):
         layout.addLayout(btn_layout)
 
     def _copy_to_clipboard(self, texto):
-        QApplication.clipboard().setText(texto)
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(texto)
         QMessageBox.information(self, "Copiado", "Mensagem copiada para a área de transferência.")
-
-
-def _get_level_color(event_data):
-    nivel = fix_mojibake(str(event_data.get("Nivel", ""))).lower()
-    if "critical" in nivel or "crítico" in nivel or "critico" in nivel:
-        return "#f44336"
-    elif "error" in nivel or "erro" in nivel:
-        return "#f0ad4e"
-    elif "warning" in nivel or "aviso" in nivel:
-        return "#ffc107"
-    return "#e0e0e0"
 
 
 GPO_PRINTER_SYNC_SCRIPT = """
@@ -310,8 +332,8 @@ $diskSmart = if ($phys) { "$($phys.HealthStatus) ($($phys.OperationalStatus))" }
 
 
 class SysManagerWorker(QThread):
-    finished = pyqtSignal(list, str)
-    error = pyqtSignal(str)
+    finished = pyqtSignal(list, str, arguments=["dados", "acao"])
+    error = pyqtSignal(str, arguments=["mensagem"])
 
     def __init__(self, target_pc, action_type, extra_params=None):
         super().__init__()
@@ -319,7 +341,8 @@ class SysManagerWorker(QThread):
         self.action_type = action_type
         self.extra_params = extra_params or {}
 
-    def _b64(self, text):
+    @staticmethod
+    def _b64(text):
         return base64.b64encode(str(text or "").encode("utf-8")).decode("ascii")
 
     def _build_script(self) -> str:
@@ -390,6 +413,23 @@ class SysManagerWorker(QThread):
 
         raise PsTemplateError(f"action_type desconhecido: {self.action_type}")
 
+    def _emit_parsed_result(self, res: dict):
+        json_data = res.get("json_data", {})
+        if not isinstance(json_data, dict):
+            json_data = {}
+
+        if "Data" in json_data:
+            parsed_data = json_data["Data"]
+            if not isinstance(parsed_data, list):
+                parsed_data = [parsed_data] if parsed_data else []
+            self.finished.emit(parsed_data, self.action_type)
+        elif json_data.get("StatusFinal") == "ERRO FATAL" and "Mensagem" in json_data:
+            self.error.emit(fix_mojibake(str(json_data["Mensagem"])))
+        elif "StatusFinal" in json_data or "Mensagem" in json_data:
+            self.finished.emit([json_data], self.action_type)
+        else:
+            self.finished.emit([json_data] if json_data else [], self.action_type)
+
     def run(self):
         try:
             ps_script = self._build_script()
@@ -400,23 +440,8 @@ class SysManagerWorker(QThread):
         conn = RemoteConnectionManager()
         try:
             res = conn.execute_script(self.target_pc, ps_script)
-
             if res["status"] == "Sucesso":
-                json_data = res.get("json_data", {})
-                if not isinstance(json_data, dict):
-                    json_data = {}
-
-                if "Data" in json_data:
-                    parsed_data = json_data["Data"]
-                    if not isinstance(parsed_data, list):
-                        parsed_data = [parsed_data] if parsed_data else []
-                    self.finished.emit(parsed_data, self.action_type)
-                elif json_data.get("StatusFinal") == "ERRO FATAL" and "Mensagem" in json_data:
-                    self.error.emit(fix_mojibake(str(json_data["Mensagem"])))
-                elif "StatusFinal" in json_data or "Mensagem" in json_data:
-                    self.finished.emit([json_data], self.action_type)
-                else:
-                    self.finished.emit([json_data] if json_data else [], self.action_type)
+                self._emit_parsed_result(res)
             else:
                 self.error.emit(fix_mojibake(res.get("log_saida", "Erro desconhecido na coleta WMI/WinRM.")))
         except Exception as e:
@@ -424,37 +449,24 @@ class SysManagerWorker(QThread):
 
 
 class SystemManagerView(BaseView):
-    def __init__(self, main_window_ref=None, exec_repo: ExecutionRepository = None):
+    def __init__(self, main_window_ref=None, exec_repo: ExecutionRepository | None = None):
         super().__init__(main_window_ref)
         self.exec_repo = exec_repo or ExecutionRepository()
         self._setup_ui()
 
-    def _setup_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(15)
+    @staticmethod
+    def _configure_header(table: StandardTable, widths: list[int], sort_col: int | None = None):
+        header = table.horizontalHeader()
+        if header is None:
+            return
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for col, width in enumerate(widths):
+            header.resizeSection(col, width)
+        header.setStretchLastSection(True)
+        if sort_col is not None:
+            header.setSortIndicator(sort_col, Qt.SortOrder.AscendingOrder)
 
-        title = QLabel("Gerenciador de Processos, Serviços, Eventos e Impressoras")
-        title.setStyleSheet("font-size: 24px; font-weight: bold; color: #4a90e2;")
-        layout.addWidget(title)
-
-        target_group = QGroupBox("Computador Alvo")
-        target_layout = QHBoxLayout(target_group)
-        target_layout.setContentsMargins(15, 20, 15, 15)
-
-        self.inp_target = QLineEdit()
-        self.inp_target.setFixedHeight(32)
-        self.inp_target.setPlaceholderText("Ex: HUL-WK-... ou 192.168....")
-        self.inp_target.setStyleSheet("padding: 0 10px;")
-        self.inp_target.textChanged.connect(self._force_uppercase)
-
-        target_layout.addWidget(QLabel("Computador Alvo:"))
-        target_layout.addWidget(self.inp_target, stretch=1)
-        layout.addWidget(target_group)
-
-        self.tabs = QTabWidget()
-
-        # --- ABA 1: PROCESSOS ---
+    def _build_proc_tab(self):
         self.tab_proc = QWidget()
         proc_layout = QVBoxLayout(self.tab_proc)
 
@@ -462,7 +474,7 @@ class SystemManagerView(BaseView):
         self.inp_search_proc = QLineEdit()
         self.inp_search_proc.setFixedHeight(32)
         self.inp_search_proc.setPlaceholderText("🔍 Filtrar processos...")
-        self.inp_search_proc.setStyleSheet("padding: 0 10px;")
+        self.inp_search_proc.setStyleSheet(STYLE_INPUT_PAD)
         self.inp_search_proc.textChanged.connect(lambda text: self.filter_table(self.tbl_proc, text))
 
         self.btn_load_proc = SecondaryButton("↻ Listar Processos")
@@ -481,7 +493,7 @@ class SystemManagerView(BaseView):
         proc_layout.addWidget(self.tbl_proc)
         self.tabs.addTab(self.tab_proc, "⚙️ Processos")
 
-        # --- ABA 2: SERVIÇOS ---
+    def _build_svc_tab(self):
         self.tab_svc = QWidget()
         svc_layout = QVBoxLayout(self.tab_svc)
 
@@ -489,7 +501,7 @@ class SystemManagerView(BaseView):
         self.inp_search_svc = QLineEdit()
         self.inp_search_svc.setFixedHeight(32)
         self.inp_search_svc.setPlaceholderText("🔍 Filtrar serviços...")
-        self.inp_search_svc.setStyleSheet("padding: 0 10px;")
+        self.inp_search_svc.setStyleSheet(STYLE_INPUT_PAD)
         self.inp_search_svc.textChanged.connect(lambda text: self.filter_table(self.tbl_svc, text))
 
         self.btn_load_svc = SecondaryButton("↻ Listar Serviços")
@@ -520,12 +532,7 @@ class SystemManagerView(BaseView):
         svc_layout.addWidget(self.tbl_svc)
         self.tabs.addTab(self.tab_svc, "🛠️ Serviços")
 
-        # --- ABA 3: EVENTOS DO WINDOWS ---
-        self.tab_events = QWidget()
-        ev_layout = QVBoxLayout(self.tab_events)
-        ev_layout.setContentsMargins(12, 12, 12, 12)
-        ev_layout.setSpacing(10)
-
+    def _build_events_summary_section(self, ev_layout: QVBoxLayout):
         summary_header = QHBoxLayout()
         summary_header.setContentsMargins(0, 0, 0, 0)
         summary_header.setSpacing(12)
@@ -533,7 +540,6 @@ class SystemManagerView(BaseView):
         lbl_summary_title = QLabel("🚨 Últimos 5 Eventos Críticos / Erros")
         lbl_summary_title.setStyleSheet("font-weight: bold; color: #4a90e2; font-size: 13px;")
         summary_header.addWidget(lbl_summary_title)
-
         summary_header.addStretch()
 
         self.lbl_summary_status = QLabel("Não carregado.")
@@ -558,13 +564,8 @@ class SystemManagerView(BaseView):
         ev_layout.addLayout(summary_header)
 
         self.tbl_summary = StandardTable(0, 5)
-        self.tbl_summary.setHorizontalHeaderLabels(["Data/Hora", "Log", "Nível", "Fonte", "Resumo"])
-        self.tbl_summary.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.tbl_summary.horizontalHeader().resizeSection(0, 110)
-        self.tbl_summary.horizontalHeader().resizeSection(1, 80)
-        self.tbl_summary.horizontalHeader().resizeSection(2, 80)
-        self.tbl_summary.horizontalHeader().resizeSection(3, 170)
-        self.tbl_summary.horizontalHeader().setStretchLastSection(True)
+        self.tbl_summary.setHorizontalHeaderLabels([FIELD_DATA_HORA, "Log", FIELD_NIVEL, "Fonte", "Resumo"])
+        self._configure_header(self.tbl_summary, [110, 80, 80, 170])
         self.tbl_summary.setWordWrap(False)
         self.tbl_summary.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tbl_summary.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -573,8 +574,15 @@ class SystemManagerView(BaseView):
         self.tbl_summary.cellDoubleClicked.connect(self._on_summary_double_click)
         self.tbl_summary.setFixedHeight(90)
         ev_layout.addWidget(self.tbl_summary)
-
         ev_layout.addSpacing(8)
+
+    def _build_events_tab(self):
+        self.tab_events = QWidget()
+        ev_layout = QVBoxLayout(self.tab_events)
+        ev_layout.setContentsMargins(12, 12, 12, 12)
+        ev_layout.setSpacing(10)
+
+        self._build_events_summary_section(ev_layout)
 
         ev_controls = QHBoxLayout()
         ev_controls.setSpacing(8)
@@ -585,13 +593,13 @@ class SystemManagerView(BaseView):
             self.cmb_ev_profile.addItem(profile_name)
             idx = self.cmb_ev_profile.count() - 1
             self.cmb_ev_profile.setItemData(idx, meta.get("description", ""), Qt.ItemDataRole.ToolTipRole)
-        self.cmb_ev_profile.setStyleSheet("padding: 0 10px;")
+        self.cmb_ev_profile.setStyleSheet(STYLE_INPUT_PAD)
         self.cmb_ev_profile.currentTextChanged.connect(self._on_profile_changed)
 
         self.cmb_ev_log = QComboBox()
         self.cmb_ev_log.setFixedHeight(32)
         self.cmb_ev_log.addItems(["System", "Application", "Security"])
-        self.cmb_ev_log.setStyleSheet("padding: 0 10px;")
+        self.cmb_ev_log.setStyleSheet(STYLE_INPUT_PAD)
 
         self.cmb_ev_level = QComboBox()
         self.cmb_ev_level.setFixedHeight(32)
@@ -600,7 +608,7 @@ class SystemManagerView(BaseView):
         self.cmb_ev_level.addItem(f"Reinicializações inesperadas ({REBOOT_EVENT_IDS.replace(',', ' ')})", "REBOOT")
         self.cmb_ev_level.addItem("Aviso", "3")
         self.cmb_ev_level.addItem("Informação", "4")
-        self.cmb_ev_level.setStyleSheet("padding: 0 10px;")
+        self.cmb_ev_level.setStyleSheet(STYLE_INPUT_PAD)
 
         self.cmb_ev_range = QComboBox()
         self.cmb_ev_range.setFixedHeight(32)
@@ -611,9 +619,9 @@ class SystemManagerView(BaseView):
             "Últimas 24 horas",
             "Últimos 7 dias",
             "Últimos 30 dias",
-            "Intervalo de data/hora (De / Até)"
+            LABEL_CUSTOM_RANGE,
         ])
-        self.cmb_ev_range.setStyleSheet("padding: 0 10px;")
+        self.cmb_ev_range.setStyleSheet(STYLE_INPUT_PAD)
         self.cmb_ev_range.currentTextChanged.connect(self._toggle_event_date_range)
 
         self.lbl_ev_from = QLabel("De:")
@@ -631,12 +639,12 @@ class SystemManagerView(BaseView):
         self.cmb_ev_max = QComboBox()
         self.cmb_ev_max.setFixedHeight(32)
         self.cmb_ev_max.addItems(["20", "50", "100", "200"])
-        self.cmb_ev_max.setStyleSheet("padding: 0 10px;")
+        self.cmb_ev_max.setStyleSheet(STYLE_INPUT_PAD)
 
         self.inp_search_ev = QLineEdit()
         self.inp_search_ev.setFixedHeight(32)
         self.inp_search_ev.setPlaceholderText("🔍 Filtrar eventos...")
-        self.inp_search_ev.setStyleSheet("padding: 0 10px;")
+        self.inp_search_ev.setStyleSheet(STYLE_INPUT_PAD)
         self.inp_search_ev.textChanged.connect(lambda text: self.filter_table(self.tbl_events, text))
 
         self.btn_load_events = ActionButton("🔍 Buscar Eventos", variant="primary")
@@ -668,21 +676,18 @@ class SystemManagerView(BaseView):
         self._toggle_event_date_range(self.cmb_ev_range.currentText())
 
         self.tbl_events = StandardTable(0, 5)
-        self.tbl_events.setHorizontalHeaderLabels(["ID", "Data/Hora", "Nível", "Fonte", "Mensagem"])
-        self.tbl_events.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.tbl_events.horizontalHeader().resizeSection(0, 60)
-        self.tbl_events.horizontalHeader().resizeSection(1, 140)
-        self.tbl_events.horizontalHeader().resizeSection(2, 80)
-        self.tbl_events.horizontalHeader().resizeSection(3, 150)
-        self.tbl_events.horizontalHeader().setStretchLastSection(True)
+        self.tbl_events.setHorizontalHeaderLabels(["ID", FIELD_DATA_HORA, FIELD_NIVEL, "Fonte", "Mensagem"])
+        self._configure_header(self.tbl_events, [60, 140, 80, 150])
         self.tbl_events.setWordWrap(True)
-        self.tbl_events.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        v_header = self.tbl_events.verticalHeader()
+        if v_header is not None:
+            v_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_events.cellDoubleClicked.connect(self._on_events_double_click)
         ev_layout.addWidget(self.tbl_events)
 
         self.tabs.addTab(self.tab_events, "📋 Logs de Eventos")
 
-        # --- ABA 4: IMPRESSORAS & SPOOLER ---
+    def _build_printers_tab(self):
         self.tab_printers = QWidget()
         prt_layout = QVBoxLayout(self.tab_printers)
 
@@ -690,7 +695,7 @@ class SystemManagerView(BaseView):
         self.inp_search_printers = QLineEdit()
         self.inp_search_printers.setFixedHeight(32)
         self.inp_search_printers.setPlaceholderText("🔍 Filtrar impressoras por nome, IP ou driver...")
-        self.inp_search_printers.setStyleSheet("padding: 0 10px;")
+        self.inp_search_printers.setStyleSheet(STYLE_INPUT_PAD)
         self.inp_search_printers.textChanged.connect(lambda text: self.filter_table(self.tbl_printers, text))
 
         self.btn_search_printers = ActionButton("🔎 Buscar Impressoras", variant="success")
@@ -737,18 +742,12 @@ class SystemManagerView(BaseView):
         self.tbl_printers.setHorizontalHeaderLabels([
             "Nome da Impressora", "Porta / IP", "Driver", "Fila (Jobs)", "Status"
         ])
-        self.tbl_printers.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.tbl_printers.horizontalHeader().resizeSection(0, 240)
-        self.tbl_printers.horizontalHeader().resizeSection(1, 180)
-        self.tbl_printers.horizontalHeader().resizeSection(2, 220)
-        self.tbl_printers.horizontalHeader().resizeSection(3, 95)
-        self.tbl_printers.horizontalHeader().setStretchLastSection(True)
-        self.tbl_printers.horizontalHeader().setSortIndicator(0, Qt.SortOrder.AscendingOrder)
+        self._configure_header(self.tbl_printers, [240, 180, 220, 95], sort_col=0)
         prt_layout.addWidget(self.tbl_printers)
 
         self.tabs.addTab(self.tab_printers, "🖨️ Impressoras & Spooler")
 
-        # --- ABA 5: TEMPO E NTP ---
+    def _build_time_tab(self):
         self.tab_time = QWidget()
         time_layout = QVBoxLayout(self.tab_time)
 
@@ -785,7 +784,7 @@ class SystemManagerView(BaseView):
 
         self.tabs.addTab(self.tab_time, "⏱ Tempo e NTP")
 
-        # --- ABA 6: BITLOCKER ---
+    def _build_bitlocker_tab(self):
         self.tab_bitlocker = QWidget()
         bkl_layout = QVBoxLayout(self.tab_bitlocker)
 
@@ -805,22 +804,48 @@ class SystemManagerView(BaseView):
 
         self.tbl_bitlocker = StandardTable(0, 4)
         self.tbl_bitlocker.setHorizontalHeaderLabels(["Volume", "Status", "Proteção", "Chave de Recuperação"])
-        self.tbl_bitlocker.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.tbl_bitlocker.horizontalHeader().resizeSection(0, 100)
-        self.tbl_bitlocker.horizontalHeader().resizeSection(1, 150)
-        self.tbl_bitlocker.horizontalHeader().resizeSection(2, 150)
-        self.tbl_bitlocker.horizontalHeader().setStretchLastSection(True)
+        self._configure_header(self.tbl_bitlocker, [100, 150, 150])
         bkl_layout.addWidget(self.tbl_bitlocker)
 
         self.tabs.addTab(self.tab_bitlocker, "🔒 BitLocker")
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(15)
+
+        title = QLabel("Gerenciador de Processos, Serviços, Eventos e Impressoras")
+        title.setStyleSheet("font-size: 24px; font-weight: bold; color: #4a90e2;")
+        layout.addWidget(title)
+
+        target_group = QGroupBox("Computador Alvo")
+        target_layout = QHBoxLayout(target_group)
+        target_layout.setContentsMargins(15, 20, 15, 15)
+
+        self.inp_target = QLineEdit()
+        self.inp_target.setFixedHeight(32)
+        self.inp_target.setPlaceholderText("Ex: HUL-WK-... ou 192.168....")
+        self.inp_target.setStyleSheet(STYLE_INPUT_PAD)
+        self.inp_target.textChanged.connect(self._force_uppercase)
+
+        target_layout.addWidget(QLabel("Computador Alvo:"))
+        target_layout.addWidget(self.inp_target, stretch=1)
+        layout.addWidget(target_group)
+
+        self.tabs = QTabWidget()
+        self._build_proc_tab()
+        self._build_svc_tab()
+        self._build_events_tab()
+        self._build_printers_tab()
+        self._build_time_tab()
+        self._build_bitlocker_tab()
 
         self.tabs.currentChanged.connect(self.on_tab_changed)
         layout.addWidget(self.tabs)
 
     def _on_profile_changed(self, profile_name: str):
         profile = LOG_FILTER_PROFILES.get(profile_name) or {}
-        desc = profile.get("description", "")
-        self.lbl_profile_hint.setText(desc)
+        self.lbl_profile_hint.setText(profile.get("description", ""))
 
         recommended_logs = profile.get("log_names") or []
         if recommended_logs and self.cmb_ev_log.currentText() not in recommended_logs:
@@ -835,7 +860,7 @@ class SystemManagerView(BaseView):
 
     def _export_table_csv(self, table, prefix: str):
         if table.rowCount() == 0:
-            QMessageBox.warning(self, "Aviso", f"Não há dados de {prefix.lower()} na tabela para exportar.")
+            QMessageBox.warning(self, MSG_WARNING, f"Não há dados de {prefix.lower()} na tabela para exportar.")
             return
 
         target = self.inp_target.text().strip() or "Alvo"
@@ -853,36 +878,38 @@ class SystemManagerView(BaseView):
             )
 
     def _collect_visible_events(self) -> list[dict]:
-        collected = []
+        collected: list[dict] = []
         for r in range(self.tbl_events.rowCount()):
             if self.tbl_events.isRowHidden(r):
                 continue
             item = self.tbl_events.item(r, 0)
-            ev = item.data(Qt.ItemDataRole.UserRole) if item else None
+            ev = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
             if isinstance(ev, dict):
                 collected.append(ev)
         return collected
 
-    def copy_events_diagnostic(self):
-        events_data = self._collect_visible_events()
-        target = self.inp_target.text().strip() or "N/A"
-        profile_name = self.cmb_ev_profile.currentText()
-        log_name = self.cmb_ev_log.currentText()
+    def _current_period_label(self) -> str:
         period_label = self.cmb_ev_range.currentText()
-        if period_label == "Intervalo de data/hora (De / Até)":
-            period_label = (
+        if period_label == LABEL_CUSTOM_RANGE:
+            return (
                 f"{self.dt_ev_from.dateTime().toString('dd/MM/yyyy HH:mm')} "
                 f"até {self.dt_ev_to.dateTime().toString('dd/MM/yyyy HH:mm')}"
             )
+        return period_label
 
+    def copy_events_diagnostic(self):
+        events_data = self._collect_visible_events()
+        target = self.inp_target.text().strip() or "N/A"
         summary_text = build_diagnostic_summary_text(
             target_pc=target,
-            profile_name=profile_name,
-            log_name=log_name,
-            period_label=period_label,
+            profile_name=self.cmb_ev_profile.currentText(),
+            log_name=self.cmb_ev_log.currentText(),
+            period_label=self._current_period_label(),
             events=events_data,
         )
-        QApplication.clipboard().setText(summary_text)
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(summary_text)
         QMessageBox.information(
             self,
             "Diagnóstico Copiado",
@@ -892,7 +919,7 @@ class SystemManagerView(BaseView):
     def export_warranty_report(self):
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo para gerar o laudo de garantia.")
+            QMessageBox.warning(self, MSG_WARNING, "Informe o computador alvo para gerar o laudo de garantia.")
             self.inp_target.setFocus()
             return
 
@@ -901,7 +928,7 @@ class SystemManagerView(BaseView):
         self.run_worker("generate_warranty_report")
 
     def _toggle_event_date_range(self, range_text: str):
-        is_custom = range_text == "Intervalo de data/hora (De / Até)"
+        is_custom = range_text == LABEL_CUSTOM_RANGE
         self.lbl_ev_from.setVisible(is_custom)
         self.dt_ev_from.setVisible(is_custom)
         self.lbl_ev_to.setVisible(is_custom)
@@ -910,20 +937,20 @@ class SystemManagerView(BaseView):
     def _compute_event_time_bounds(self) -> tuple[str, str]:
         now = datetime.now()
         mode = self.cmb_ev_range.currentText()
-        if mode == "Últimas 2 horas":
-            return (now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"), ""
-        if mode == "Últimas 12 horas":
-            return (now - timedelta(hours=12)).strftime("%Y-%m-%d %H:%M:%S"), ""
-        if mode == "Últimas 24 horas":
-            return (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S"), ""
-        if mode == "Últimos 7 dias":
-            return (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S"), ""
-        if mode == "Últimos 30 dias":
-            return (now - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S"), ""
-        if mode == "Intervalo de data/hora (De / Até)":
-            start_str = self.dt_ev_from.dateTime().toString("yyyy-MM-dd HH:mm:00")
-            end_str = self.dt_ev_to.dateTime().toString("yyyy-MM-dd HH:mm:59")
-            return start_str, end_str
+        delta_map = {
+            "Últimas 2 horas": timedelta(hours=2),
+            "Últimas 12 horas": timedelta(hours=12),
+            "Últimas 24 horas": timedelta(hours=24),
+            "Últimos 7 dias": timedelta(days=7),
+            "Últimos 30 dias": timedelta(days=30),
+        }
+        if mode in delta_map:
+            return (now - delta_map[mode]).strftime("%Y-%m-%d %H:%M:%S"), ""
+        if mode == LABEL_CUSTOM_RANGE:
+            return (
+                self.dt_ev_from.dateTime().toString("yyyy-MM-dd HH:mm:00"),
+                self.dt_ev_to.dateTime().toString("yyyy-MM-dd HH:mm:59"),
+            )
         return "", ""
 
     def filter_table(self, table, text):
@@ -932,127 +959,109 @@ class SystemManagerView(BaseView):
             match = False
             for col in range(table.columnCount()):
                 item = table.item(row, col)
-                if item and search_text in item.text().lower():
+                if item is not None and search_text in item.text().lower():
                     match = True
                     break
             table.setRowHidden(row, not match)
 
-    def _on_summary_double_click(self, row, col):
-        item = self.tbl_summary.item(row, 0)
-        if not item:
+    def _open_row_event_detail(self, table: StandardTable, row: int):
+        item = table.item(row, 0)
+        if item is None:
             return
         event_data = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(event_data, dict):
             EventDetailDialog(event_data, parent=self).exec()
 
+    def _on_summary_double_click(self, row, col):
+        self._open_row_event_detail(self.tbl_summary, row)
+
     def _on_events_double_click(self, row, col):
-        item = self.tbl_events.item(row, 0)
-        if not item:
-            return
-        event_data = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(event_data, dict):
-            EventDetailDialog(event_data, parent=self).exec()
+        self._open_row_event_detail(self.tbl_events, row)
 
     def _reset_buttons(self):
         self.btn_load_proc.setEnabled(True)
         self.btn_load_proc.setText("↻ Listar Processos")
-
         self.btn_load_svc.setEnabled(True)
         self.btn_load_svc.setText("↻ Listar Serviços")
-
         self.btn_load_events.setEnabled(True)
         self.btn_load_events.setText("🔍 Buscar Eventos")
-
         self.btn_refresh_summary.setEnabled(True)
         self.btn_refresh_summary.setText("↻ Atualizar Resumo")
-
         self.btn_warranty_report.setEnabled(True)
         self.btn_warranty_report.setText("📄 Gerar Laudo Técnico (.txt)")
-
         self.btn_search_printers.setEnabled(True)
         self.btn_search_printers.setText("🔎 Buscar Impressoras")
-
         self.btn_load_printers.setEnabled(True)
         self.btn_load_printers.setText("↻ Listar Impressoras")
-
         self.btn_flush_spooler.setEnabled(True)
         self.btn_flush_spooler.setText("🧹 Destravar Spooler (Limpar Tudo)")
-
         self.btn_time_resync.setEnabled(True)
         self.btn_time_reset.setEnabled(True)
-
         self.btn_reset_gpo.setEnabled(True)
         self.btn_reset_gpo.setText("🔧 Forçar Reinstalação de GPO")
-
         self.btn_load_bitlocker.setEnabled(True)
         self.btn_load_bitlocker.setText("🔒 Consultar Status do BitLocker")
 
-    def run_worker(self, action_type, extra_params=None):
-        target = self.inp_target.text().strip()
-        if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
-            self.inp_target.setFocus()
-            return
-
+    def _prepare_worker_params(self, action_type: str, target: str, extra_params: dict | None) -> dict:
+        params = dict(extra_params or {})
         if action_type == "get_events":
-            if not extra_params:
-                extra_params = {}
-            extra_params["log_name"] = self.cmb_ev_log.currentText()
+            params["log_name"] = self.cmb_ev_log.currentText()
             level_val = self.cmb_ev_level.currentData()
             profile_ids = get_profile_event_ids_csv(self.cmb_ev_profile.currentText())
-
             if level_val == "REBOOT":
-                extra_params["level"] = ""
-                extra_params["event_ids"] = REBOOT_EVENT_IDS
+                params["level"] = ""
+                params["event_ids"] = REBOOT_EVENT_IDS
             elif level_val == "ALL":
-                extra_params["level"] = ""
-                extra_params["event_ids"] = profile_ids
+                params["level"] = ""
+                params["event_ids"] = profile_ids
             else:
-                extra_params["level"] = level_val
-                extra_params["event_ids"] = profile_ids
-
+                params["level"] = level_val
+                params["event_ids"] = profile_ids
             start_t, end_t = self._compute_event_time_bounds()
-            extra_params["start_time"] = start_t
-            extra_params["end_time"] = end_t
-            extra_params["max"] = self.cmb_ev_max.currentText()
+            params["start_time"] = start_t
+            params["end_time"] = end_t
+            params["max"] = self.cmb_ev_max.currentText()
             self.btn_load_events.setEnabled(False)
             self.btn_load_events.setText("Buscando...")
-        elif action_type == "get_processes":
-            self.btn_load_proc.setEnabled(False)
-            self.btn_load_proc.setText("Aguarde...")
-        elif action_type == "get_services":
-            self.btn_load_svc.setEnabled(False)
-            self.btn_load_svc.setText("Aguarde...")
-        elif action_type == "get_critical_summary":
-            self.btn_refresh_summary.setEnabled(False)
-            self.btn_refresh_summary.setText("Carregando...")
-            self.lbl_summary_status.setText("Consultando eventos recentes...")
-        elif action_type == "generate_warranty_report":
-            self.btn_warranty_report.setEnabled(False)
-            self.btn_warranty_report.setText("⏳ Coletando...")
-        elif action_type == "search_gpo_printers":
-            self.btn_search_printers.setEnabled(False)
-            self.btn_search_printers.setText("⏳ Buscando...")
-        elif action_type == "get_printers":
-            self.btn_load_printers.setEnabled(False)
-            self.btn_load_printers.setText("Listando...")
-        elif action_type == "flush_spooler":
-            self.btn_flush_spooler.setEnabled(False)
-            self.btn_flush_spooler.setText("⏳ Destravando...")
-        elif action_type == "reset_gpo_printers":
-            self.btn_reset_gpo.setEnabled(False)
-            self.btn_reset_gpo.setText("⏳ Limpando GPO...")
         elif action_type == "sync_time":
             self.btn_time_resync.setEnabled(False)
             self.btn_time_reset.setEnabled(False)
             self.txt_time_log.clear()
-            mode_str = "RESET COMPLETO" if extra_params and extra_params.get("mode") == "reset" else "SIMPLES"
+            mode_str = "RESET COMPLETO" if params.get("mode") == "reset" else "SIMPLES"
             self.txt_time_log.append(f"Iniciando sincronização de horário ({mode_str}) para {target}...\n")
-        elif action_type == "get_bitlocker":
-            self.btn_load_bitlocker.setEnabled(False)
-            self.btn_load_bitlocker.setText("⏳ Consultando...")
+        else:
+            self._set_action_button_loading(action_type)
+        return params
 
-        self.worker = SysManagerWorker(target, action_type, extra_params)
+    def _set_action_button_loading(self, action_type: str):
+        loading_map = {
+            "get_processes": (self.btn_load_proc, "Aguarde..."),
+            "get_services": (self.btn_load_svc, "Aguarde..."),
+            "generate_warranty_report": (self.btn_warranty_report, "⏳ Coletando..."),
+            "search_gpo_printers": (self.btn_search_printers, "⏳ Buscando..."),
+            "get_printers": (self.btn_load_printers, "Listando..."),
+            "flush_spooler": (self.btn_flush_spooler, "⏳ Destravando..."),
+            "reset_gpo_printers": (self.btn_reset_gpo, "⏳ Limpando GPO..."),
+            "get_bitlocker": (self.btn_load_bitlocker, "⏳ Consultando..."),
+        }
+        if action_type == "get_critical_summary":
+            self.btn_refresh_summary.setEnabled(False)
+            self.btn_refresh_summary.setText("Carregando...")
+            self.lbl_summary_status.setText("Consultando eventos recentes...")
+        elif action_type in loading_map:
+            btn, label = loading_map[action_type]
+            btn.setEnabled(False)
+            btn.setText(label)
+
+    def run_worker(self, action_type, extra_params=None):
+        target = self.inp_target.text().strip()
+        if not target:
+            QMessageBox.warning(self, MSG_WARNING, MSG_TARGET_REQUIRED)
+            self.inp_target.setFocus()
+            return
+
+        prepared = self._prepare_worker_params(action_type, target, extra_params)
+        self.worker = SysManagerWorker(target, action_type, prepared)
         self.worker.finished.connect(self.on_worker_finished)
         self.worker.error.connect(self._on_worker_error)
         self.worker.start()
@@ -1064,34 +1073,36 @@ class SystemManagerView(BaseView):
     def kill_process(self):
         row = self.tbl_proc.currentRow()
         if row < 0:
-            QMessageBox.warning(self, "Aviso", "Selecione um processo na tabela.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione um processo na tabela.")
             return
 
-        pid = self.tbl_proc.item(row, 0).text()
-        name = self.tbl_proc.item(row, 1).text()
+        pid_item = self.tbl_proc.item(row, 0)
+        name_item = self.tbl_proc.item(row, 1)
+        pid = pid_item.text() if pid_item is not None else ""
+        name = name_item.text() if name_item is not None else ""
 
         reply = QMessageBox.question(
             self, "Confirmar",
             f"Deseja forçar o encerramento do processo {name} (PID: {pid})?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
-
         if reply == QMessageBox.StandardButton.Yes:
             self.run_worker("kill_process", {"pid": pid, "name": name})
 
     def manage_service(self, action):
         row = self.tbl_svc.currentRow()
         if row < 0:
-            QMessageBox.warning(self, "Aviso", "Selecione um serviço na tabela.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione um serviço na tabela.")
             return
 
-        name = self.tbl_svc.item(row, 0).text()
+        name_item = self.tbl_svc.item(row, 0)
+        name = name_item.text() if name_item is not None else ""
         self.run_worker("manage_service", {"name": name, "action": action})
 
     def reset_gpo_printers(self):
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, MSG_WARNING, MSG_TARGET_REQUIRED)
             return
 
         reply = QMessageBox.question(
@@ -1108,7 +1119,7 @@ class SystemManagerView(BaseView):
     def flush_spooler(self):
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, MSG_WARNING, MSG_TARGET_REQUIRED)
             return
 
         reply = QMessageBox.question(
@@ -1125,19 +1136,21 @@ class SystemManagerView(BaseView):
     def clear_selected_printer_queue(self):
         row = self.tbl_printers.currentRow()
         if row < 0:
-            QMessageBox.warning(self, "Aviso", "Selecione uma impressora na tabela.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione uma impressora na tabela.")
             return
 
-        printer_name = self.tbl_printers.item(row, 0).text()
+        prt_item = self.tbl_printers.item(row, 0)
+        printer_name = prt_item.text() if prt_item is not None else ""
         self.run_worker("clear_printer_queue", {"printer_name": printer_name})
 
     def remove_selected_printer(self):
         row = self.tbl_printers.currentRow()
         if row < 0:
-            QMessageBox.warning(self, "Aviso", "Selecione uma impressora na tabela para remover.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione uma impressora na tabela para remover.")
             return
 
-        printer_name = self.tbl_printers.item(row, 0).text()
+        prt_item = self.tbl_printers.item(row, 0)
+        printer_name = prt_item.text() if prt_item is not None else ""
         reply = QMessageBox.question(
             self, "Confirmar Remoção",
             f"Tem certeza que deseja remover a impressora '{printer_name}' do computador alvo?",
@@ -1151,11 +1164,11 @@ class SystemManagerView(BaseView):
 
     def _adjust_summary_height(self):
         rows = self.tbl_summary.rowCount()
-        header_h = self.tbl_summary.horizontalHeader().height()
+        header = self.tbl_summary.horizontalHeader()
+        header_h = header.height() if header is not None else 28
         row_h = (self.tbl_summary.rowHeight(0) or 30) if rows > 0 else 30
         visible_rows = max(rows, 1)
-        total = header_h + (row_h * visible_rows) + 4
-        self.tbl_summary.setFixedHeight(total)
+        self.tbl_summary.setFixedHeight(header_h + (row_h * visible_rows) + 4)
 
     def populate_critical_summary(self, data_list):
         self.tbl_summary.setSortingEnabled(False)
@@ -1176,12 +1189,11 @@ class SystemManagerView(BaseView):
             item_data = QTableWidgetItem(fix_mojibake(str(e.get("Data", ""))))
             item_data.setData(Qt.ItemDataRole.UserRole, e)
             self.tbl_summary.setItem(r, 0, item_data)
-
             self.tbl_summary.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(e.get("LogName", "")))))
 
-            lvl_item = QTableWidgetItem(fix_mojibake(str(e.get("Nivel", ""))))
+            lvl_item = QTableWidgetItem(fix_mojibake(str(e.get(FIELD_NIVEL, ""))))
             lvl_txt = lvl_item.text().lower()
-            if "critical" in lvl_txt or "crítico" in lvl_txt or "critico" in lvl_txt:
+            if "critical" in lvl_txt or STR_CRITICO in lvl_txt or "critico" in lvl_txt:
                 lvl_item.setForeground(Qt.GlobalColor.red)
             elif "error" in lvl_txt or "erro" in lvl_txt:
                 lvl_item.setForeground(Qt.GlobalColor.darkYellow)
@@ -1193,13 +1205,223 @@ class SystemManagerView(BaseView):
         self.tbl_summary.setSortingEnabled(True)
         self.lbl_summary_status.setText(f"{len(data_list)} evento(s) recente(s).")
         self.lbl_summary_status.setStyleSheet("color: #888; font-style: italic; margin-right: 10px;")
-
         self._adjust_summary_height()
 
     def on_tab_changed(self, index):
-        if index == 2:
-            if self.inp_target.text().strip() and self.tbl_summary.rowCount() == 0:
-                self.load_critical_summary()
+        if index == 2 and self.inp_target.text().strip() and self.tbl_summary.rowCount() == 0:
+            self.load_critical_summary()
+
+    def _handle_sync_time_result(self, data_list, target: str, executor: str):
+        first_dict = data_list[0] if (data_list and isinstance(data_list[0], dict)) else {}
+        if first_dict:
+            msg = fix_mojibake(str(first_dict.get("Mensagem", "Concluído.")))
+            self.txt_time_log.append(f"Status: {first_dict.get('StatusFinal')}")
+            self.txt_time_log.append(msg)
+            self.txt_time_log.append("-" * 60)
+            for d in first_dict.get("Detalhes", []):
+                self.txt_time_log.append(fix_mojibake(str(d)))
+
+        self.exec_repo.record_execution(
+            target_pc=target,
+            script_name="Sincronização de Hora",
+            status=first_dict.get("StatusFinal", "SUCESSO") if first_dict else "ERRO",
+            result_data=json.dumps(first_dict, ensure_ascii=False) if first_dict else "",
+            technician=executor,
+            module="[Gerenciador] Tempo e NTP"
+        )
+
+    def _handle_bitlocker_result(self, data_list, target: str, executor: str):
+        self.tbl_bitlocker.setSortingEnabled(False)
+        self.tbl_bitlocker.setRowCount(0)
+
+        log_dict = data_list[0] if (data_list and isinstance(data_list[0], dict)) else {}
+        for vol in log_dict.get("Volumes", []):
+            r = self.tbl_bitlocker.rowCount()
+            self.tbl_bitlocker.insertRow(r)
+            self.tbl_bitlocker.setItem(r, 0, QTableWidgetItem(fix_mojibake(str(vol.get("MountPoint", "")))))
+            self.tbl_bitlocker.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(vol.get("VolumeStatus", "")))))
+            self.tbl_bitlocker.setItem(r, 2, QTableWidgetItem(fix_mojibake(str(vol.get("ProtectionStatus", "")))))
+
+            key_item = QTableWidgetItem(fix_mojibake(str(vol.get("RecoveryKey", ""))))
+            if key_item.text() != "N/A":
+                key_item.setForeground(Qt.GlobalColor.green)
+            self.tbl_bitlocker.setItem(r, 3, key_item)
+
+        self.tbl_bitlocker.setSortingEnabled(True)
+        self.exec_repo.record_execution(
+            target_pc=target,
+            script_name="Consulta BitLocker",
+            status=log_dict.get("StatusFinal", "SUCESSO"),
+            result_data=json.dumps(log_dict, ensure_ascii=False),
+            technician=executor,
+            module="[Gerenciador] BitLocker"
+        )
+
+    def _handle_warranty_report_result(self, data_list, target: str, executor: str):
+        hw_info = data_list[0] if (data_list and isinstance(data_list[0], dict)) else {}
+        report_text = build_warranty_report_text(
+            target_pc=target,
+            hw_info=hw_info,
+            events=self._collect_visible_events(),
+            log_name=self.cmb_ev_log.currentText(),
+            period_label=self._current_period_label(),
+            technician=executor,
+        )
+        default_name = sanitize_filename(
+            f"Laudo_Garantia_{target}_{datetime.now().strftime('%Y%m%d_%H%M')}.txt"
+        )
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "Salvar Laudo Técnico de Garantia", default_name, "Text Files (*.txt)"
+        )
+        if file_path:
+            with open(file_path, "w", encoding="utf-8") as f:
+                f.write(report_text)
+            QMessageBox.information(self, "Laudo Gerado", f"Laudo salvo com sucesso em:\n{file_path}")
+
+    def _handle_action_result(self, data_list, action_type: str, target: str, executor: str):
+        log_dict = data_list[0] if (data_list and isinstance(data_list[0], dict)) else {}
+        status_final = str(log_dict.get("StatusFinal", "SUCESSO"))
+        mensagem = fix_mojibake(str(log_dict.get("Mensagem", "Ação concluída.")))
+
+        action_meta = {
+            "kill_process":        ("Encerrar Processo",      "[Gerenciador] Processos",   "get_processes"),
+            "manage_service":      ("Gerenciar Serviço",      "[Gerenciador] Serviços",    "get_services"),
+            "search_gpo_printers": ("Buscar Impressoras GPO", MOD_PRINTERS,                "get_printers"),
+            "reset_gpo_printers":  ("Reset Impressoras GPO",  MOD_PRINTERS,                "get_printers"),
+            "flush_spooler":       ("Destravar Spooler",      MOD_PRINTERS,                "get_printers"),
+            "clear_printer_queue": ("Limpar Fila Impressão",  MOD_PRINTERS,                "get_printers"),
+            "remove_printer":      ("Remover Impressora",     MOD_PRINTERS,                "get_printers"),
+        }
+        script_name, modulo, refresh_action = action_meta[action_type]
+
+        self.exec_repo.record_execution(
+            target_pc=target,
+            script_name=script_name,
+            status=status_final,
+            result_data=json.dumps(log_dict, ensure_ascii=False) if log_dict else mensagem,
+            technician=executor,
+            module=modulo
+        )
+
+        if action_type != "search_gpo_printers":
+            if "SUCESSO" in status_final.upper():
+                QMessageBox.information(self, "Sucesso", mensagem)
+            else:
+                QMessageBox.warning(self, "Aviso da Ação", mensagem)
+
+        self.run_worker(refresh_action)
+
+    def _populate_processes(self, data_list):
+        self.tbl_proc.setSortingEnabled(False)
+        self.tbl_proc.setRowCount(0)
+        for p in data_list:
+            if not isinstance(p, dict):
+                continue
+            r = self.tbl_proc.rowCount()
+            self.tbl_proc.insertRow(r)
+
+            item_id = QTableWidgetItem()
+            item_id.setData(Qt.ItemDataRole.EditRole, safe_int(p.get("Id", 0)))
+            self.tbl_proc.setItem(r, 0, item_id)
+            self.tbl_proc.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(p.get("ProcessName", "")))))
+
+            item_mem = QTableWidgetItem()
+            item_mem.setData(Qt.ItemDataRole.EditRole, safe_float(p.get("MemoryMB", 0.0)))
+            self.tbl_proc.setItem(r, 2, item_mem)
+
+            item_cpu = QTableWidgetItem()
+            item_cpu.setData(Qt.ItemDataRole.EditRole, safe_float(p.get("CPU", 0.0)))
+            self.tbl_proc.setItem(r, 3, item_cpu)
+
+        self.tbl_proc.setSortingEnabled(True)
+        self.filter_table(self.tbl_proc, self.inp_search_proc.text())
+
+    def _populate_services(self, data_list):
+        self.tbl_svc.setSortingEnabled(False)
+        self.tbl_svc.setRowCount(0)
+        for s in data_list:
+            if not isinstance(s, dict):
+                continue
+            r = self.tbl_svc.rowCount()
+            self.tbl_svc.insertRow(r)
+            self.tbl_svc.setItem(r, 0, QTableWidgetItem(fix_mojibake(str(s.get("Name", "")))))
+            self.tbl_svc.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(s.get("DisplayName", "")))))
+
+            status_text, status_color = normalize_service_status(s.get("Status", ""))
+            status_item = QTableWidgetItem(status_text)
+            if status_color is not None:
+                status_item.setForeground(status_color)
+            self.tbl_svc.setItem(r, 2, status_item)
+
+        self.tbl_svc.setSortingEnabled(True)
+        self.filter_table(self.tbl_svc, self.inp_search_svc.text())
+
+    def _populate_events(self, data_list):
+        self.tbl_events.setSortingEnabled(False)
+        self.tbl_events.setRowCount(0)
+        valid_events: list[dict] = []
+
+        for e in data_list:
+            if not isinstance(e, dict):
+                continue
+            valid_events.append(e)
+            r = self.tbl_events.rowCount()
+            self.tbl_events.insertRow(r)
+
+            item_id = QTableWidgetItem()
+            item_id.setData(Qt.ItemDataRole.EditRole, safe_int(e.get("ID", 0)))
+            item_id.setData(Qt.ItemDataRole.UserRole, e)
+            self.tbl_events.setItem(r, 0, item_id)
+            self.tbl_events.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(e.get("Data", "")))))
+
+            lvl_item = QTableWidgetItem(fix_mojibake(str(e.get(FIELD_NIVEL, ""))))
+            lvl_low = lvl_item.text().lower()
+            if "error" in lvl_low or "erro" in lvl_low or "critical" in lvl_low or STR_CRITICO in lvl_low:
+                lvl_item.setForeground(Qt.GlobalColor.red)
+            elif "warning" in lvl_low or "aviso" in lvl_low:
+                lvl_item.setForeground(Qt.GlobalColor.darkYellow)
+
+            self.tbl_events.setItem(r, 2, lvl_item)
+            self.tbl_events.setItem(r, 3, QTableWidgetItem(fix_mojibake(str(e.get("Fonte", "")))))
+            self.tbl_events.setItem(r, 4, QTableWidgetItem(fix_mojibake(str(e.get("Mensagem", "")))))
+
+        self.tbl_events.setSortingEnabled(True)
+        self.filter_table(self.tbl_events, self.inp_search_ev.text())
+
+        stats = summarize_events(valid_events)
+        desc = LOG_FILTER_PROFILES.get(self.cmb_ev_profile.currentText(), {}).get("description", "")
+        self.lbl_profile_hint.setText(
+            f"{desc} | Total: {stats['total']} "
+            f"(Críticos: {stats['critical']}, Erros: {stats['error']}, Avisos: {stats['warning']})"
+        )
+
+    def _populate_printers(self, data_list):
+        self.tbl_printers.setSortingEnabled(False)
+        self.tbl_printers.setRowCount(0)
+        for prt in data_list:
+            if not isinstance(prt, dict):
+                continue
+            r = self.tbl_printers.rowCount()
+            self.tbl_printers.insertRow(r)
+            self.tbl_printers.setItem(r, 0, QTableWidgetItem(fix_mojibake(str(prt.get("Name", "")))))
+            self.tbl_printers.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(prt.get("PortName", "")))))
+            self.tbl_printers.setItem(r, 2, QTableWidgetItem(fix_mojibake(str(prt.get("DriverName", "")))))
+
+            jobs = safe_int(prt.get("JobCount", 0))
+            item_jobs = QTableWidgetItem()
+            item_jobs.setData(Qt.ItemDataRole.EditRole, jobs)
+            if jobs > 0:
+                item_jobs.setForeground(Qt.GlobalColor.yellow)
+            self.tbl_printers.setItem(r, 3, item_jobs)
+
+            status_text, status_color = normalize_printer_status(prt.get("Status", ""))
+            status_item = QTableWidgetItem(status_text)
+            if status_color is not None:
+                status_item.setForeground(status_color)
+            self.tbl_printers.setItem(r, 4, status_item)
+
+        self.tbl_printers.setSortingEnabled(True)
+        self.filter_table(self.tbl_printers, self.inp_search_printers.text())
 
     def on_worker_finished(self, data_list, action_type):
         self._reset_buttons()
@@ -1209,242 +1431,37 @@ class SystemManagerView(BaseView):
         if action_type == "get_critical_summary":
             self.populate_critical_summary(data_list)
             return
-
         if action_type == "sync_time":
-            if data_list and isinstance(data_list[0], dict):
-                data = data_list[0]
-                msg = fix_mojibake(str(data.get("Mensagem", "Concluído.")))
-                detalhes = data.get("Detalhes", [])
-
-                self.txt_time_log.append(f"Status: {data.get('StatusFinal')}")
-                self.txt_time_log.append(msg)
-                self.txt_time_log.append("-" * 60)
-                for d in detalhes:
-                    self.txt_time_log.append(fix_mojibake(str(d)))
-
-            self.exec_repo.record_execution(
-                target_pc=target,
-                script_name="Sincronização de Hora",
-                status=data_list[0].get("StatusFinal", "SUCESSO") if data_list else "ERRO",
-                result_data=json.dumps(data_list[0], ensure_ascii=False) if data_list else "",
-                technician=executor,
-                module="[Gerenciador] Tempo e NTP"
-            )
+            self._handle_sync_time_result(data_list, target, executor)
             return
-
         if action_type == "get_bitlocker":
-            self.tbl_bitlocker.setSortingEnabled(False)
-            self.tbl_bitlocker.setRowCount(0)
-
-            log_dict = data_list[0] if (data_list and isinstance(data_list[0], dict)) else {}
-            volumes = log_dict.get("Volumes", [])
-
-            for vol in volumes:
-                r = self.tbl_bitlocker.rowCount()
-                self.tbl_bitlocker.insertRow(r)
-
-                self.tbl_bitlocker.setItem(r, 0, QTableWidgetItem(fix_mojibake(str(vol.get("MountPoint", "")))))
-                self.tbl_bitlocker.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(vol.get("VolumeStatus", "")))))
-                self.tbl_bitlocker.setItem(r, 2, QTableWidgetItem(fix_mojibake(str(vol.get("ProtectionStatus", "")))))
-
-                key_item = QTableWidgetItem(fix_mojibake(str(vol.get("RecoveryKey", ""))))
-                if key_item.text() != "N/A":
-                    key_item.setForeground(Qt.GlobalColor.green)
-                self.tbl_bitlocker.setItem(r, 3, key_item)
-
-            self.tbl_bitlocker.setSortingEnabled(True)
-
-            self.exec_repo.record_execution(
-                target_pc=target, script_name="Consulta BitLocker", status=log_dict.get("StatusFinal", "SUCESSO"),
-                result_data=json.dumps(log_dict, ensure_ascii=False), technician=executor, module="[Gerenciador] BitLocker"
-            )
+            self._handle_bitlocker_result(data_list, target, executor)
             return
-
         if action_type == "generate_warranty_report":
-            hw_info = data_list[0] if (data_list and isinstance(data_list[0], dict)) else {}
-            events_data = self._collect_visible_events()
-            period_label = self.cmb_ev_range.currentText()
-            if period_label == "Intervalo de data/hora (De / Até)":
-                period_label = (
-                    f"{self.dt_ev_from.dateTime().toString('dd/MM/yyyy HH:mm')} "
-                    f"até {self.dt_ev_to.dateTime().toString('dd/MM/yyyy HH:mm')}"
-                )
-            report_text = build_warranty_report_text(
-                target_pc=target,
-                hw_info=hw_info,
-                events=events_data,
-                log_name=self.cmb_ev_log.currentText(),
-                period_label=period_label,
-                technician=executor,
-            )
-            default_name = sanitize_filename(
-                f"Laudo_Garantia_{target}_{datetime.now().strftime('%Y%m%d_%H%M')}.txt"
-            )
-            file_path, _ = QFileDialog.getSaveFileName(
-                self, "Salvar Laudo Técnico de Garantia", default_name, "Text Files (*.txt)"
-            )
-            if file_path:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(report_text)
-                QMessageBox.information(self, "Laudo Gerado", f"Laudo salvo com sucesso em:\n{file_path}")
+            self._handle_warranty_report_result(data_list, target, executor)
             return
 
-        if action_type in ("kill_process", "manage_service", "search_gpo_printers", "reset_gpo_printers", "flush_spooler", "clear_printer_queue", "remove_printer"):
-            log_dict = data_list[0] if (data_list and isinstance(data_list[0], dict)) else {}
-            status_final = str(log_dict.get("StatusFinal", "SUCESSO"))
-            mensagem = fix_mojibake(str(log_dict.get("Mensagem", "Ação concluída.")))
-
-            action_meta = {
-                "kill_process":        ("Encerrar Processo",      "[Gerenciador] Processos",   "get_processes"),
-                "manage_service":      ("Gerenciar Serviço",      "[Gerenciador] Serviços",    "get_services"),
-                "search_gpo_printers": ("Buscar Impressoras GPO", "[Gerenciador] Impressoras", "get_printers"),
-                "reset_gpo_printers":  ("Reset Impressoras GPO",  "[Gerenciador] Impressoras", "get_printers"),
-                "flush_spooler":       ("Destravar Spooler",      "[Gerenciador] Impressoras", "get_printers"),
-                "clear_printer_queue": ("Limpar Fila Impressão",  "[Gerenciador] Impressoras", "get_printers"),
-                "remove_printer":      ("Remover Impressora",     "[Gerenciador] Impressoras", "get_printers"),
-            }
-            script_name, modulo, refresh_action = action_meta[action_type]
-
-            self.exec_repo.record_execution(
-                target_pc=target,
-                script_name=script_name,
-                status=status_final,
-                result_data=json.dumps(log_dict, ensure_ascii=False) if log_dict else mensagem,
-                technician=executor,
-                module=modulo
-            )
-
-            if action_type != "search_gpo_printers":
-                if "SUCESSO" in status_final.upper():
-                    QMessageBox.information(self, "Sucesso", mensagem)
-                else:
-                    QMessageBox.warning(self, "Aviso da Ação", mensagem)
-
-            self.run_worker(refresh_action)
+        action_types = {
+            "kill_process", "manage_service", "search_gpo_printers",
+            "reset_gpo_printers", "flush_spooler", "clear_printer_queue", "remove_printer",
+        }
+        if action_type in action_types:
+            self._handle_action_result(data_list, action_type, target, executor)
             return
 
         if len(data_list) > 0 and isinstance(data_list[0], dict) and "Erro" in data_list[0]:
             QMessageBox.warning(self, "Aviso do Sistema Alvo", fix_mojibake(str(data_list[0]["Erro"])))
             return
 
-        if action_type == "get_processes":
-            self.tbl_proc.setSortingEnabled(False)
-            self.tbl_proc.setRowCount(0)
-
-            for p in data_list:
-                if not isinstance(p, dict):
-                    continue
-                r = self.tbl_proc.rowCount()
-                self.tbl_proc.insertRow(r)
-
-                item_id = QTableWidgetItem()
-                item_id.setData(Qt.ItemDataRole.EditRole, safe_int(p.get("Id", 0)))
-                self.tbl_proc.setItem(r, 0, item_id)
-
-                self.tbl_proc.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(p.get("ProcessName", "")))))
-
-                item_mem = QTableWidgetItem()
-                item_mem.setData(Qt.ItemDataRole.EditRole, safe_float(p.get("MemoryMB", 0.0)))
-                self.tbl_proc.setItem(r, 2, item_mem)
-
-                item_cpu = QTableWidgetItem()
-                item_cpu.setData(Qt.ItemDataRole.EditRole, safe_float(p.get("CPU", 0.0)))
-                self.tbl_proc.setItem(r, 3, item_cpu)
-
-            self.tbl_proc.setSortingEnabled(True)
-            self.filter_table(self.tbl_proc, self.inp_search_proc.text())
-
-        elif action_type == "get_services":
-            self.tbl_svc.setSortingEnabled(False)
-            self.tbl_svc.setRowCount(0)
-
-            for s in data_list:
-                if not isinstance(s, dict):
-                    continue
-                r = self.tbl_svc.rowCount()
-                self.tbl_svc.insertRow(r)
-
-                self.tbl_svc.setItem(r, 0, QTableWidgetItem(fix_mojibake(str(s.get("Name", "")))))
-                self.tbl_svc.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(s.get("DisplayName", "")))))
-
-                status_text, status_color = normalize_service_status(s.get("Status", ""))
-                status_item = QTableWidgetItem(status_text)
-                if status_color is not None:
-                    status_item.setForeground(status_color)
-
-                self.tbl_svc.setItem(r, 2, status_item)
-
-            self.tbl_svc.setSortingEnabled(True)
-            self.filter_table(self.tbl_svc, self.inp_search_svc.text())
-
-        elif action_type == "get_events":
-            self.tbl_events.setSortingEnabled(False)
-            self.tbl_events.setRowCount(0)
-
-            valid_events = []
-            for e in data_list:
-                if not isinstance(e, dict):
-                    continue
-                valid_events.append(e)
-                r = self.tbl_events.rowCount()
-                self.tbl_events.insertRow(r)
-
-                item_id = QTableWidgetItem()
-                item_id.setData(Qt.ItemDataRole.EditRole, safe_int(e.get("ID", 0)))
-                item_id.setData(Qt.ItemDataRole.UserRole, e)
-                self.tbl_events.setItem(r, 0, item_id)
-
-                self.tbl_events.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(e.get("Data", "")))))
-
-                lvl_item = QTableWidgetItem(fix_mojibake(str(e.get("Nivel", ""))))
-                lvl_low = lvl_item.text().lower()
-                if "error" in lvl_low or "erro" in lvl_low or "critical" in lvl_low or "crítico" in lvl_low:
-                    lvl_item.setForeground(Qt.GlobalColor.red)
-                elif "warning" in lvl_low or "aviso" in lvl_low:
-                    lvl_item.setForeground(Qt.GlobalColor.darkYellow)
-
-                self.tbl_events.setItem(r, 2, lvl_item)
-                self.tbl_events.setItem(r, 3, QTableWidgetItem(fix_mojibake(str(e.get("Fonte", "")))))
-                self.tbl_events.setItem(r, 4, QTableWidgetItem(fix_mojibake(str(e.get("Mensagem", "")))))
-
-            self.tbl_events.setSortingEnabled(True)
-            self.filter_table(self.tbl_events, self.inp_search_ev.text())
-
-            stats = summarize_events(valid_events)
-            self.lbl_profile_hint.setText(
-                f"{LOG_FILTER_PROFILES.get(self.cmb_ev_profile.currentText(), {}).get('description', '')} | "
-                f"Total: {stats['total']} (Críticos: {stats['critical']}, Erros: {stats['error']}, Avisos: {stats['warning']})"
-            )
-
-        elif action_type == "get_printers":
-            self.tbl_printers.setSortingEnabled(False)
-            self.tbl_printers.setRowCount(0)
-
-            for prt in data_list:
-                if not isinstance(prt, dict):
-                    continue
-                r = self.tbl_printers.rowCount()
-                self.tbl_printers.insertRow(r)
-
-                self.tbl_printers.setItem(r, 0, QTableWidgetItem(fix_mojibake(str(prt.get("Name", "")))))
-                self.tbl_printers.setItem(r, 1, QTableWidgetItem(fix_mojibake(str(prt.get("PortName", "")))))
-                self.tbl_printers.setItem(r, 2, QTableWidgetItem(fix_mojibake(str(prt.get("DriverName", "")))))
-
-                jobs = safe_int(prt.get("JobCount", 0))
-                item_jobs = QTableWidgetItem()
-                item_jobs.setData(Qt.ItemDataRole.EditRole, jobs)
-                if jobs > 0:
-                    item_jobs.setForeground(Qt.GlobalColor.yellow)
-                self.tbl_printers.setItem(r, 3, item_jobs)
-
-                status_text, status_color = normalize_printer_status(prt.get("Status", ""))
-                status_item = QTableWidgetItem(status_text)
-                if status_color is not None:
-                    status_item.setForeground(status_color)
-                self.tbl_printers.setItem(r, 4, status_item)
-
-            self.tbl_printers.setSortingEnabled(True)
-            self.filter_table(self.tbl_printers, self.inp_search_printers.text())
+        populators = {
+            "get_processes": self._populate_processes,
+            "get_services": self._populate_services,
+            "get_events": self._populate_events,
+            "get_printers": self._populate_printers,
+        }
+        handler = populators.get(action_type)
+        if handler is not None:
+            handler(data_list)
 
     def showEvent(self, event):
         super().showEvent(event)

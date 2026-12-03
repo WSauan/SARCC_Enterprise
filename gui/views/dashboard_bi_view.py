@@ -1,10 +1,17 @@
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QStringListModel, Qt
 from PyQt6.QtWidgets import QComboBox, QCompleter, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
 
 from gui.views.base_view import BaseView
 from gui.widgets.bi_charts import BarChartWidget, DonutChartWidget
 from gui.widgets.ui_components import ActionButton
 from infrastructure.repositories.execution_repository import ExecutionRepository
+
+PERIOD_DAYS_MAP = {
+    "Todo o período": 0,
+    "Hoje": 1,
+    "Últimos 7 dias": 7,
+    "Últimos 30 dias": 30,
+}
 
 
 class DashboardBIView(BaseView):
@@ -34,7 +41,7 @@ class DashboardBIView(BaseView):
             "Todo o período",
             "Hoje",
             "Últimos 7 dias",
-            "Últimos 30 dias"
+            "Últimos 30 dias",
         ])
         self.cmb_period.currentIndexChanged.connect(self.refresh_data)
         header_layout.addWidget(self.cmb_period)
@@ -47,7 +54,8 @@ class DashboardBIView(BaseView):
         self.inp_target_filter.setFixedWidth(250)
         self.inp_target_filter.textChanged.connect(self.refresh_data)
 
-        self.target_completer = QCompleter([])
+        self.completer_model = QStringListModel([], self)
+        self.target_completer = QCompleter(self.completer_model, self)
         self.target_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.target_completer.setFilterMode(Qt.MatchFlag.MatchContains)
         self.inp_target_filter.setCompleter(self.target_completer)
@@ -86,7 +94,8 @@ class DashboardBIView(BaseView):
 
         layout.addLayout(charts_layout, stretch=1)
 
-    def _create_kpi_card(self, title, value, color):
+    @staticmethod
+    def _create_kpi_card(title, value, color):
         card = QGroupBox(title)
         card.setStyleSheet("QGroupBox { border: 1px solid #444; border-radius: 6px; font-weight: bold; color: #aaa; }")
         card_layout = QVBoxLayout(card)
@@ -101,21 +110,10 @@ class DashboardBIView(BaseView):
     def refresh_data(self):
         # Atualiza as sugestões de alvos no autocomplete
         targets = self.repo.get_unique_targets()
-        self.target_completer.model().setStringList(targets)
+        self.completer_model.setStringList(targets)
 
         # Traduz a seleção do combo para dias (usado pelo SQLite)
-        period_text = self.cmb_period.currentText()
-        if period_text == "Todo o período":
-            days = 0
-        elif period_text == "Hoje":
-            days = 1
-        elif period_text == "Últimos 7 dias":
-            days = 7
-        elif period_text == "Últimos 30 dias":
-            days = 30
-        else:
-            days = 0
-
+        days = PERIOD_DAYS_MAP.get(self.cmb_period.currentText(), 0)
         target_filter = self.inp_target_filter.text().strip()
 
         # 1. Métricas de Status

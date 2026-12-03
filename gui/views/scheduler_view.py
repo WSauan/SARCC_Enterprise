@@ -26,9 +26,20 @@ from gui.views.base_view import BaseView, read_text_file_safe
 from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 from infrastructure.repositories.script_repository import ScriptRepository
 
+TRIGGER_ONCE = "Uma vez (Data/Hora específica)"
+TRIGGER_RANGE = "Intervalo de datas (De / Até)"
+TRIGGER_DAILY = "Diariamente"
+TRIGGER_WEEKLY = "Semanalmente"
+TRIGGER_BOOT = "Ao Iniciar o Computador (Boot)"
+TRIGGER_LOGON = "Ao Fazer Logon"
+
+BTN_SCHEDULE_LABEL = "⏱ Agendar Tarefa no Alvo"
+BTN_FETCH_LABEL = "📋 Buscar Tarefas do Alvo"
+MSG_TARGET_REQUIRED = "Informe o computador alvo."
+
 
 class SchedulerView(BaseView):
-    def __init__(self, main_window_ref=None, script_repo: ScriptRepository = None):
+    def __init__(self, main_window_ref=None, script_repo: ScriptRepository | None = None):
         super().__init__(main_window_ref)
         self.queue_manager = getattr(main_window_ref, "queue_manager", None) or TaskQueueManager(max_threads=5)
         self.script_repo = script_repo or ScriptRepository()
@@ -36,15 +47,7 @@ class SchedulerView(BaseView):
         self._setup_ui()
         self.load_local_scripts()
 
-    def _setup_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(20, 20, 20, 20)
-        main_layout.setSpacing(15)
-
-        title = QLabel("Agendador de Tarefas Remotas (Automação)")
-        title.setStyleSheet("font-size: 24px; font-weight: bold; color: #4a90e2;")
-        main_layout.addWidget(title)
-
+    def _build_schedule_group(self) -> QGroupBox:
         group_schedule = QGroupBox("Novo Agendamento Automático")
         layout_schedule = QVBoxLayout(group_schedule)
         layout_schedule.setContentsMargins(15, 20, 15, 15)
@@ -75,12 +78,12 @@ class SchedulerView(BaseView):
         self.cmb_trigger = QComboBox()
         self.cmb_trigger.setFixedHeight(32)
         self.cmb_trigger.addItems([
-            "Uma vez (Data/Hora específica)",
-            "Intervalo de datas (De / Até)",
-            "Diariamente",
-            "Semanalmente",
-            "Ao Iniciar o Computador (Boot)",
-            "Ao Fazer Logon"
+            TRIGGER_ONCE,
+            TRIGGER_RANGE,
+            TRIGGER_DAILY,
+            TRIGGER_WEEKLY,
+            TRIGGER_BOOT,
+            TRIGGER_LOGON,
         ])
         self.cmb_trigger.currentIndexChanged.connect(self._toggle_trigger_options)
         row2.addWidget(self.cmb_trigger)
@@ -126,19 +129,20 @@ class SchedulerView(BaseView):
 
         row2.addStretch()
 
-        self.btn_schedule = ActionButton("⏱ Agendar Tarefa no Alvo", variant="success")
+        self.btn_schedule = ActionButton(BTN_SCHEDULE_LABEL, variant="success")
         self.btn_schedule.clicked.connect(self.schedule_task)
         row2.addWidget(self.btn_schedule)
 
         layout_schedule.addLayout(row2)
-        main_layout.addWidget(group_schedule)
+        return group_schedule
 
+    def _build_manage_group(self) -> QGroupBox:
         group_manage = QGroupBox("Gestão de Tarefas Remotas Ativas")
         layout_manage = QVBoxLayout(group_manage)
         layout_manage.setContentsMargins(15, 20, 15, 15)
 
         btn_layout = QHBoxLayout()
-        self.btn_fetch = ActionButton("📋 Buscar Tarefas do Alvo", variant="primary")
+        self.btn_fetch = ActionButton(BTN_FETCH_LABEL, variant="primary")
         self.btn_fetch.clicked.connect(self.fetch_tasks)
         btn_layout.addWidget(self.btn_fetch)
 
@@ -162,27 +166,61 @@ class SchedulerView(BaseView):
         btn_layout.addStretch()
         layout_manage.addLayout(btn_layout)
 
-        # DESIGN SYSTEM: StandardTable
         self.table = StandardTable(0, 7)
         self.table.setHorizontalHeaderLabels([
             "Nome da Tarefa", "Situação", "Status (Windows)", "Gatilho",
             "Última Execução", "Próxima Execução", "Ações"
         ])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header = self.table.horizontalHeader()
+        if header is not None:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         layout_manage.addWidget(self.table)
 
-        main_layout.addWidget(group_manage, stretch=1)
+        return group_manage
+
+    def _setup_ui(self):
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(20, 20, 20, 20)
+        main_layout.setSpacing(15)
+
+        title = QLabel("Agendador de Tarefas Remotas (Automação)")
+        title.setStyleSheet("font-size: 24px; font-weight: bold; color: #4a90e2;")
+        main_layout.addWidget(title)
+
+        main_layout.addWidget(self._build_schedule_group())
+        main_layout.addWidget(self._build_manage_group(), stretch=1)
         self._toggle_trigger_options()
+
+    def _load_file_scripts(self, found_names: set[str]):
+        paths_to_check = [
+            get_data_dir() / "scripts",
+            get_ps_scripts_dir() / "user_scripts"
+        ]
+
+        for path in paths_to_check:
+            if not path.exists():
+                try:
+                    path.mkdir(parents=True, exist_ok=True)
+                except Exception:
+                    continue
+
+            for file in sorted(path.glob("*.ps1")):
+                if file.stem.lower() not in found_names:
+                    self.cmb_scripts.addItem(
+                        file.stem,
+                        {"source": "file", "name": file.stem, "path": str(file)}
+                    )
+                    found_names.add(file.stem.lower())
 
     def load_local_scripts(self):
         self.cmb_scripts.clear()
-        found_names = set()
+        found_names: set[str] = set()
 
         try:
             for s in self.script_repo.list_as_dicts():
@@ -197,26 +235,7 @@ class SchedulerView(BaseView):
         except Exception:
             pass
 
-        paths_to_check = [
-            get_data_dir() / "scripts",
-            get_ps_scripts_dir() / "user_scripts"
-        ]
-
-        for path in paths_to_check:
-            if not path.exists():
-                try:
-                    path.mkdir(parents=True, exist_ok=True)
-                except Exception:
-                    pass
-
-            if path.exists():
-                for file in sorted(path.glob("*.ps1")):
-                    if file.stem.lower() not in found_names:
-                        self.cmb_scripts.addItem(
-                            file.stem,
-                            {"source": "file", "name": file.stem, "path": str(file)}
-                        )
-                        found_names.add(file.stem.lower())
+        self._load_file_scripts(found_names)
 
         if self.cmb_scripts.count() == 0:
             self.cmb_scripts.addItem("<Nenhum script na biblioteca>", None)
@@ -232,13 +251,13 @@ class SchedulerView(BaseView):
         self.date_picker_end.hide()
         self.widget_days.hide()
 
-        if trigger == "Uma vez (Data/Hora específica)":
+        if trigger == TRIGGER_ONCE:
             self.lbl_date.setText(" Data:")
             self.lbl_date.show()
             self.date_picker.show()
             self.lbl_time.show()
             self.time_picker.show()
-        elif trigger == "Intervalo de datas (De / Até)":
+        elif trigger == TRIGGER_RANGE:
             self.lbl_date.setText(" De:")
             self.lbl_date.show()
             self.date_picker.show()
@@ -246,10 +265,10 @@ class SchedulerView(BaseView):
             self.date_picker_end.show()
             self.lbl_time.show()
             self.time_picker.show()
-        elif trigger == "Diariamente":
+        elif trigger == TRIGGER_DAILY:
             self.lbl_time.show()
             self.time_picker.show()
-        elif trigger == "Semanalmente":
+        elif trigger == TRIGGER_WEEKLY:
             self.lbl_time.show()
             self.time_picker.show()
             self.widget_days.show()
@@ -278,42 +297,44 @@ class SchedulerView(BaseView):
 
         return None, None
 
+    def _resolve_trigger_config(self) -> tuple[str, str] | None:
+        ui_trigger = self.cmb_trigger.currentText()
+        if "Boot" in ui_trigger:
+            return "Boot", ""
+        if "Logon" in ui_trigger:
+            return "Logon", ""
+        if "Intervalo de datas" in ui_trigger or "Uma vez" in ui_trigger or "Diariamente" in ui_trigger:
+            return "Daily" if "Diariamente" in ui_trigger or "Intervalo de datas" in ui_trigger else "Once", ""
+        if "Semanalmente" in ui_trigger:
+            selected_days = [val for val, chk in self.chk_days.items() if chk.isChecked()]
+            if not selected_days:
+                QMessageBox.warning(self, "Aviso", "Selecione pelo menos um dia da semana.")
+                return None
+            return "Weekly", ",".join(selected_days)
+        return "Daily", ""
+
     def schedule_task(self):
         target = self.inp_target.text().strip()
         if not target:
-            return QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, "Aviso", MSG_TARGET_REQUIRED)
+            return
 
         try:
             script_name, script_content = self._resolve_selected_script()
         except Exception as e:
-            return QMessageBox.critical(self, "Erro", f"Falha ao ler o script selecionado:\n{e}")
+            QMessageBox.critical(self, "Erro", f"Falha ao ler o script selecionado:\n{e}")
+            return
 
         if not script_name or not script_content:
-            return QMessageBox.warning(self, "Aviso", "Não existem scripts válidos selecionados.")
+            QMessageBox.warning(self, "Aviso", "Não existem scripts válidos selecionados.")
+            return
+
+        trigger_cfg = self._resolve_trigger_config()
+        if trigger_cfg is None:
+            return
+        trigger_type, trigger_days = trigger_cfg
 
         b64_payload = base64.b64encode(script_content.encode("utf-8")).decode("ascii").replace("\n", "")
-
-        ui_trigger = self.cmb_trigger.currentText()
-        trigger_type = "Daily"
-        trigger_days = ""
-
-        if "Boot" in ui_trigger:
-            trigger_type = "Boot"
-        elif "Logon" in ui_trigger:
-            trigger_type = "Logon"
-        elif "Intervalo de datas" in ui_trigger:
-            trigger_type = "Daily"
-        elif "Uma vez" in ui_trigger:
-            trigger_type = "Once"
-        elif "Diariamente" in ui_trigger:
-            trigger_type = "Daily"
-        elif "Semanalmente" in ui_trigger:
-            trigger_type = "Weekly"
-            selected_days = [val for val, chk in self.chk_days.items() if chk.isChecked()]
-            if not selected_days:
-                return QMessageBox.warning(self, "Aviso", "Selecione pelo menos um dia da semana.")
-            trigger_days = ",".join(selected_days)
-
         trigger_time = self.time_picker.time().toString("HH:mm")
         trigger_iso = f"{self.date_picker.date().toString('yyyy-MM-dd')}T{self.time_picker.time().toString('HH:mm:00')}"
 
@@ -330,7 +351,8 @@ class SchedulerView(BaseView):
                 trigger_days=trigger_days
             )
         except PsTemplateError as e:
-            return QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            return
 
         self.btn_schedule.setEnabled(False)
         self.btn_schedule.setText("Salvando..." if is_editing else "Agendando...")
@@ -351,12 +373,14 @@ class SchedulerView(BaseView):
     def fetch_tasks(self):
         target = self.inp_target.text().strip()
         if not target:
-            return QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, "Aviso", MSG_TARGET_REQUIRED)
+            return
 
         try:
             ps_script = load_ps_template("scheduler", "fetch_tasks")
         except PsTemplateError as e:
-            return QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            return
 
         self.btn_fetch.setEnabled(False)
         self.btn_fetch.setText("Buscando...")
@@ -373,15 +397,20 @@ class SchedulerView(BaseView):
 
     def remove_task(self):
         target = self.inp_target.text().strip()
-        selected_rows = sorted(list(set(idx.row() for idx in self.table.selectedIndexes())))
+        selected_rows = sorted({idx.row() for idx in self.table.selectedIndexes()})
 
         if not target or not selected_rows:
-            return QMessageBox.warning(
+            QMessageBox.warning(
                 self, "Aviso",
                 "Selecione pelo menos uma tarefa na lista (use Ctrl ou Shift para várias)."
             )
+            return
 
-        task_names = [self.table.item(r, 0).text() for r in selected_rows if self.table.item(r, 0)]
+        task_names = []
+        for r in selected_rows:
+            item = self.table.item(r, 0)
+            if item is not None:
+                task_names.append(item.text())
         tasks_str = "\n".join(f"- {t}" for t in task_names)
 
         reply = QMessageBox.question(
@@ -394,7 +423,8 @@ class SchedulerView(BaseView):
         try:
             ps_script = load_ps_template("scheduler", "remove_task", task_names=",".join(task_names))
         except PsTemplateError as e:
-            return QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            return
 
         self.btn_remove.setEnabled(False)
         self.queue_manager.add_task(
@@ -409,7 +439,8 @@ class SchedulerView(BaseView):
     def toggle_task(self, task_name: str, action: str):
         target = self.inp_target.text().strip()
         if not target:
-            return QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, "Aviso", MSG_TARGET_REQUIRED)
+            return
 
         try:
             ps_script = load_ps_template(
@@ -418,7 +449,8 @@ class SchedulerView(BaseView):
                 action=action
             )
         except PsTemplateError as e:
-            return QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            QMessageBox.critical(self, "Erro", f"Falha no template:\n{e}")
+            return
 
         self.btn_fetch.setEnabled(False)
         self.btn_fetch.setText("Processando...")
@@ -444,10 +476,30 @@ class SchedulerView(BaseView):
         QMessageBox.information(self, "Sucesso", fix_mojibake(str(data.get("Mensagem", "Tarefas removidas."))))
         self.fetch_tasks()
 
+    def _build_task_action_widget(self, task_name: str, situacao: str) -> QWidget:
+        action_widget = QWidget()
+        action_layout = QHBoxLayout(action_widget)
+        action_layout.setContentsMargins(2, 2, 2, 2)
+        action_layout.setSpacing(5)
+
+        if situacao == "Ativa":
+            btn_pause = ActionButton("⏸ Pausar", variant="warning")
+            btn_pause.setFixedHeight(24)
+            btn_pause.clicked.connect(lambda checked, tn=task_name: self.toggle_task(tn, "Pause"))
+            action_layout.addWidget(btn_pause)
+        else:
+            btn_resume = ActionButton("▶ Retomar", variant="success")
+            btn_resume.setFixedHeight(24)
+            btn_resume.clicked.connect(lambda checked, tn=task_name: self.toggle_task(tn, "Resume"))
+            action_layout.addWidget(btn_resume)
+
+        action_layout.addStretch()
+        return action_widget
+
     def _on_fetch_success(self, data):
         data = data if isinstance(data, dict) else {}
         self.btn_fetch.setEnabled(True)
-        self.btn_fetch.setText("📋 Buscar Tarefas do Alvo")
+        self.btn_fetch.setText(BTN_FETCH_LABEL)
 
         tasks = data.get("Tasks", [])
         if not isinstance(tasks, list):
@@ -481,25 +533,7 @@ class SchedulerView(BaseView):
             self.table.setItem(r, 3, QTableWidgetItem(fix_mojibake(str(t.get("Trigger", "Desconhecido")))))
             self.table.setItem(r, 4, QTableWidgetItem(fix_mojibake(str(t.get("LastRun", "N/A")))))
             self.table.setItem(r, 5, QTableWidgetItem(fix_mojibake(str(t.get("NextRun", "N/A")))))
-
-            action_widget = QWidget()
-            action_layout = QHBoxLayout(action_widget)
-            action_layout.setContentsMargins(2, 2, 2, 2)
-            action_layout.setSpacing(5)
-
-            if situacao == "Ativa":
-                btn_pause = ActionButton("⏸ Pausar", variant="warning")
-                btn_pause.setFixedHeight(24)
-                btn_pause.clicked.connect(lambda checked, tn=task_name: self.toggle_task(tn, "Pause"))
-                action_layout.addWidget(btn_pause)
-            else:
-                btn_resume = ActionButton("▶ Retomar", variant="success")
-                btn_resume.setFixedHeight(24)
-                btn_resume.clicked.connect(lambda checked, tn=task_name: self.toggle_task(tn, "Resume"))
-                action_layout.addWidget(btn_resume)
-
-            action_layout.addStretch()
-            self.table.setCellWidget(r, 6, action_widget)
+            self.table.setCellWidget(r, 6, self._build_task_action_widget(task_name, situacao))
 
         self.table.setSortingEnabled(True)
 
@@ -511,36 +545,38 @@ class SchedulerView(BaseView):
     def _apply_trigger_from_text(self, trigger_text: str):
         low = (trigger_text or "").lower()
         if "boot" in low or "inicial" in low:
-            idx = self.cmb_trigger.findText("Ao Iniciar o Computador (Boot)")
+            idx = self.cmb_trigger.findText(TRIGGER_BOOT)
         elif "logon" in low:
-            idx = self.cmb_trigger.findText("Ao Fazer Logon")
+            idx = self.cmb_trigger.findText(TRIGGER_LOGON)
         elif "weekly" in low or "semanal" in low:
-            idx = self.cmb_trigger.findText("Semanalmente")
+            idx = self.cmb_trigger.findText(TRIGGER_WEEKLY)
         elif "once" in low or "uma vez" in low:
-            idx = self.cmb_trigger.findText("Uma vez (Data/Hora específica)")
+            idx = self.cmb_trigger.findText(TRIGGER_ONCE)
         else:
-            idx = self.cmb_trigger.findText("Diariamente")
+            idx = self.cmb_trigger.findText(TRIGGER_DAILY)
 
         if idx >= 0:
             self.cmb_trigger.setCurrentIndex(idx)
         self._toggle_trigger_options()
 
     def edit_selected_task(self):
-        selected_rows = sorted(list(set(idx.row() for idx in self.table.selectedIndexes())))
+        selected_rows = sorted({idx.row() for idx in self.table.selectedIndexes()})
         if len(selected_rows) != 1:
-            return QMessageBox.warning(
+            QMessageBox.warning(
                 self, "Aviso",
                 "Selecione exatamente uma tarefa na tabela para editar."
             )
+            return
 
         row = selected_rows[0]
         name_item = self.table.item(row, 0)
         trigger_item = self.table.item(row, 3)
-        if not name_item:
-            return QMessageBox.warning(self, "Aviso", "Não foi possível ler o nome da tarefa selecionada.")
+        if name_item is None:
+            QMessageBox.warning(self, "Aviso", "Não foi possível ler o nome da tarefa selecionada.")
+            return
 
         task_name = name_item.text().strip()
-        trigger_text = trigger_item.text().strip() if trigger_item else ""
+        trigger_text = trigger_item.text().strip() if trigger_item is not None else ""
 
         script_idx = self.cmb_scripts.findText(task_name, Qt.MatchFlag.MatchFixedString)
         if script_idx >= 0:
@@ -556,14 +592,14 @@ class SchedulerView(BaseView):
         data = data if isinstance(data, dict) else {}
         self._clear_editing_state()
         self.btn_schedule.setEnabled(True)
-        self.btn_schedule.setText("⏱ Agendar Tarefa no Alvo")
+        self.btn_schedule.setText(BTN_SCHEDULE_LABEL)
         QMessageBox.information(self, "Concluído", fix_mojibake(str(data.get("Mensagem", msg))))
         self.fetch_tasks()
 
     def _on_task_error(self, err_msg):
         self.btn_schedule.setEnabled(True)
-        self.btn_schedule.setText("⏱ Agendar Tarefa no Alvo")
+        self.btn_schedule.setText(BTN_SCHEDULE_LABEL)
         self.btn_fetch.setEnabled(True)
-        self.btn_fetch.setText("📋 Buscar Tarefas do Alvo")
+        self.btn_fetch.setText(BTN_FETCH_LABEL)
         self.btn_remove.setEnabled(True)
         QMessageBox.critical(self, "Erro Remoto", fix_mojibake(str(err_msg)))

@@ -3,6 +3,9 @@ from typing import List, Optional, Tuple
 from core.database import DatabaseManager
 from core.remote_connection import resolve_target_hostname
 
+FILTER_DAYS_CLAUSE = " AND start_time >= date('now', ?)"
+FILTER_TARGET_CLAUSE = " AND target_pc LIKE ?"
+
 
 class ExecutionRepository:
     """Repositório de persistência SQLite para auditoria e histórico de execuções."""
@@ -106,22 +109,22 @@ class ExecutionRepository:
             conn.commit()
             return cursor.rowcount
 
+    def _build_filtered_where(self, days: int, target_filter: str) -> tuple[str, list]:
+        clause = " WHERE excluido = 0"
+        params: list = []
+        if days > 0:
+            clause += FILTER_DAYS_CLAUSE
+            params.append(f"-{days} days")
+        if target_filter:
+            clause += FILTER_TARGET_CLAUSE
+            params.append(f"%{target_filter}%")
+        return clause, params
+
     def get_bi_metrics(self, days: int = 0, target_filter: str = "") -> dict:
+        where_sql, params = self._build_filtered_where(days, target_filter)
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            query = "SELECT status, COUNT(*) FROM executions WHERE excluido = 0"
-            params = []
-
-            if days > 0:
-                query += " AND start_time >= date('now', ?)"
-                params.append(f'-{days} days')
-
-            if target_filter:
-                query += " AND target_pc LIKE ?"
-                params.append(f'%{target_filter}%')
-
-            query += " GROUP BY status"
-            cursor.execute(query, params)
+            cursor.execute(f"SELECT status, COUNT(*) FROM executions{where_sql} GROUP BY status", params)
 
             rows = cursor.fetchall()
             metrics = {"SUCESSO": 0, "ALERTA": 0, "FALHA": 0}
@@ -136,40 +139,20 @@ class ExecutionRepository:
             return metrics
 
     def get_top_scripts(self, days: int = 0, target_filter: str = "", limit: int = 5) -> List[Tuple[str, int]]:
+        where_sql, params = self._build_filtered_where(days, target_filter)
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            query = "SELECT script_name, COUNT(*) as qtd FROM executions WHERE excluido = 0"
-            params = []
-
-            if days > 0:
-                query += " AND start_time >= date('now', ?)"
-                params.append(f'-{days} days')
-
-            if target_filter:
-                query += " AND target_pc LIKE ?"
-                params.append(f'%{target_filter}%')
-
-            query += " GROUP BY script_name ORDER BY qtd DESC LIMIT ?"
-            params.append(limit)
-
-            cursor.execute(query, params)
+            cursor.execute(
+                f"SELECT script_name, COUNT(*) as qtd FROM executions{where_sql} GROUP BY script_name ORDER BY qtd DESC LIMIT ?",
+                [*params, limit],
+            )
             return cursor.fetchall()
 
     def get_unique_machines_count(self, days: int = 0, target_filter: str = "") -> int:
+        where_sql, params = self._build_filtered_where(days, target_filter)
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            query = "SELECT COUNT(DISTINCT target_pc) FROM executions WHERE excluido = 0"
-            params = []
-
-            if days > 0:
-                query += " AND start_time >= date('now', ?)"
-                params.append(f'-{days} days')
-
-            if target_filter:
-                query += " AND target_pc LIKE ?"
-                params.append(f'%{target_filter}%')
-
-            cursor.execute(query, params)
+            cursor.execute(f"SELECT COUNT(DISTINCT target_pc) FROM executions{where_sql}", params)
             return cursor.fetchone()[0]
 
     def get_unique_targets(self) -> List[str]:

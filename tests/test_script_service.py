@@ -36,3 +36,24 @@ def test_script_service_import_and_export_batch(tmp_path):
     count = service.export_to_directory(repo.list_as_dicts(), export_dir)
     assert count == 1
     assert (export_dir / "Inventario_Rapido.ps1").exists()
+
+
+def test_script_service_move_scripts_to_category(tmp_path):
+    """Valida movimentação de múltiplos scripts para outra categoria sem alterar conteúdo."""
+    db = DatabaseManager(db_path=tmp_path / "move_scripts.db")
+    repo = ScriptRepository(db_manager=db)
+    service = ScriptService(repository=repo)
+
+    repo.create("Script_A", "Desc A", "Outros", "Get-Date")
+    repo.create("Script_B", "Desc B", "Outros", "Get-Host")
+    repo.create("Script_C", "Desc C", "Rede", "Test-Connection 127.0.0.1")
+
+    all_scripts = repo.list_as_dicts()
+    moved = service.move_scripts_to_category(all_scripts, "Rede")
+    assert moved == 2
+
+    updated_map = {s["nome"]: s for s in repo.list_as_dicts()}
+    assert updated_map["Script_A"]["categoria"] == "Rede"
+    assert updated_map["Script_A"]["conteudo"] == "Get-Date"
+    assert updated_map["Script_B"]["categoria"] == "Rede"
+    assert updated_map["Script_C"]["categoria"] == "Rede"

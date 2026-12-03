@@ -3,6 +3,7 @@ import csv
 import os
 import re
 import shutil
+import socket
 import subprocess
 import urllib.parse
 import urllib.request
@@ -44,9 +45,17 @@ from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTab
 
 log = get_logger(__name__)
 
+MSG_WARNING = "Aviso"
+MSG_TARGET_REQUIRED = "Informe o computador alvo."
+MSG_NO_PKG_FOUND = "Nenhum pacote encontrado."
+COL_PKG_ID = "ID do Pacote"
+BTN_FETCH_TEXT = "🔄 Listar Softwares (Inventário)"
+BTN_CHECK_UPDATES_TEXT = "🔎 Verificar Atualizações"
+
 
 class ExecutionLogDialog(QDialog):
     """Janela modal para visualizar o log verbose completo de uma execução."""
+
     def __init__(self, target: str, operation: str, status: str, log_text: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"Log Detalhado (Verbose) — {target}")
@@ -70,21 +79,21 @@ class ExecutionLogDialog(QDialog):
         layout.addWidget(self.txt_log)
 
         btn_layout = QHBoxLayout()
-        # Substituindo por SecondaryButton
         btn_copy = SecondaryButton("📋 Copiar Log Completo")
         btn_copy.clicked.connect(self._copy_log)
         btn_layout.addWidget(btn_copy)
 
         btn_layout.addStretch()
 
-        # Substituindo por ActionButton
         btn_close = ActionButton("Fechar", variant="primary")
         btn_close.clicked.connect(self.close)
         btn_layout.addWidget(btn_close)
         layout.addLayout(btn_layout)
 
     def _copy_log(self):
-        QApplication.clipboard().setText(self.txt_log.toPlainText())
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.txt_log.toPlainText())
         QMessageBox.information(self, "Copiado", "Log copiado para a área de transferência.")
 
 
@@ -94,7 +103,7 @@ class OnlineSearchDialog(QDialog):
         self.engine = engine
         self.setWindowTitle(f"Pesquisar Pacotes Online ({self.engine})")
         self.resize(680, 470)
-        self.selected_packages = []
+        self.selected_packages: list[str] = []
         self._setup_ui()
 
     def _setup_ui(self):
@@ -108,7 +117,6 @@ class OnlineSearchDialog(QDialog):
         self.inp_search.setStyleSheet("padding: 0 10px;")
         self.inp_search.returnPressed.connect(self.search_packages)
 
-        # ActionButton Primary
         btn_search = ActionButton("🔍 Buscar", variant="primary")
         btn_search.clicked.connect(self.search_packages)
 
@@ -116,12 +124,13 @@ class OnlineSearchDialog(QDialog):
         search_layout.addWidget(btn_search)
         layout.addLayout(search_layout)
 
-        # StandardTable
         self.table = StandardTable(0, 3)
-        self.table.setHorizontalHeaderLabels(["ID do Pacote", "Nome", "Versão"])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setHorizontalHeaderLabels([COL_PKG_ID, "Nome", "Versão"])
+        header = self.table.horizontalHeader()
+        if header is not None:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table)
 
         btn_layout = QHBoxLayout()
@@ -130,7 +139,6 @@ class OnlineSearchDialog(QDialog):
         btn_layout.addWidget(self.lbl_aviso)
         btn_layout.addStretch()
 
-        # ActionButton Success
         btn_add = ActionButton("➕ Adicionar Selecionados", variant="success")
         btn_add.clicked.connect(self.add_selected)
         btn_layout.addWidget(btn_add)
@@ -153,6 +161,51 @@ class OnlineSearchDialog(QDialog):
             return local_app
         return None
 
+    def _search_chocolatey(self, term: str):
+        choco_exe = self._find_choco_exe()
+        found_local = False
+
+        if choco_exe:
+            result = subprocess.run(
+                [choco_exe, "search", term, "--limit-output"],
+                capture_output=True,
+                text=False,
+                shell=False,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            stdout = self._smart_decode(result.stdout)
+            found_local = self._parse_chocolatey(stdout, silent_if_empty=True)
+
+        if not found_local:
+            self.lbl_aviso.setText("<i>🌐 Busca realizada via API Oficial do Chocolatey (Fallback Cloud ativo).</i>")
+            self._search_chocolatey_cloud_api(term)
+        else:
+            self.lbl_aviso.setText("<i>✔ Busca realizada via motor Chocolatey local.</i>")
+
+    def _search_winget(self, term: str):
+        winget_exe = self._find_winget_exe()
+        if not winget_exe:
+            QMessageBox.critical(
+                self,
+                "Winget Ausente",
+                "O utilitário Winget (Instalador de Aplicativo da Microsoft) não foi encontrado na sua máquina local."
+            )
+            return
+
+        result = subprocess.run(
+            [winget_exe, "search", term, "--source", "winget", "--accept-source-agreements", "--disable-interactivity"],
+            capture_output=True,
+            text=False,
+            shell=False,
+            creationflags=subprocess.CREATE_NO_WINDOW
+        )
+        stdout = self._smart_decode(result.stdout)
+        stderr = self._smart_decode(result.stderr)
+        if not stdout.strip():
+            self._show_winget_diagnostic(stderr, result.returncode)
+            return
+        self._parse_winget(stdout)
+
     def search_packages(self):
         term = self.inp_search.text().strip()
         if not term:
@@ -165,50 +218,27 @@ class OnlineSearchDialog(QDialog):
 
         try:
             if self.engine == "Chocolatey":
-                choco_exe = self._find_choco_exe()
-                found_local = False
-
-                if choco_exe:
-                    result = subprocess.run(
-                        [choco_exe, "search", term, "--limit-output"],
-                        capture_output=True,
-                        text=False,
-                        shell=False,
-                        creationflags=subprocess.CREATE_NO_WINDOW
-                    )
-                    stdout = self._smart_decode(result.stdout)
-                    found_local = self._parse_chocolatey(stdout, silent_if_empty=True)
-
-                if not found_local:
-                    self.lbl_aviso.setText("<i>🌐 Busca realizada via API Oficial do Chocolatey (Fallback Cloud ativo).</i>")
-                    self._search_chocolatey_cloud_api(term)
-                else:
-                    self.lbl_aviso.setText("<i>✔ Busca realizada via motor Chocolatey local.</i>")
+                self._search_chocolatey(term)
             else:
-                winget_exe = self._find_winget_exe()
-                if not winget_exe:
-                    QMessageBox.critical(
-                        self,
-                        "Winget Ausente",
-                        "O utilitário Winget (Instalador de Aplicativo da Microsoft) não foi encontrado na sua máquina local."
-                    )
-                    return
-
-                result = subprocess.run(
-                    [winget_exe, "search", term, "--source", "winget", "--accept-source-agreements", "--disable-interactivity"],
-                    capture_output=True,
-                    text=False,
-                    shell=False,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-                stdout = self._smart_decode(result.stdout)
-                stderr = self._smart_decode(result.stderr)
-                if not stdout.strip():
-                    self._show_winget_diagnostic(stderr, result.returncode)
-                    return
-                self._parse_winget(stdout)
+                self._search_winget(term)
         finally:
             self.setWindowTitle(titulo_original)
+
+    @staticmethod
+    def _extract_choco_entry(entry: ET.Element, ns: dict[str, str]) -> tuple[str, str, str] | None:
+        props = entry.find("m:properties", ns)
+        if props is None:
+            return None
+        pkg_id_el = props.find("d:Id", ns)
+        title_el = props.find("d:Title", ns)
+        ver_el = props.find("d:Version", ns)
+
+        pkg_id = pkg_id_el.text.strip() if (pkg_id_el is not None and pkg_id_el.text) else ""
+        if not pkg_id:
+            return None
+        title = title_el.text.strip() if (title_el is not None and title_el.text) else pkg_id
+        ver = ver_el.text.strip() if (ver_el is not None and ver_el.text) else "-"
+        return pkg_id, title, ver
 
     def _search_chocolatey_cloud_api(self, term: str):
         try:
@@ -227,28 +257,17 @@ class OnlineSearchDialog(QDialog):
                 "d": "http://schemas.microsoft.com/ado/2007/08/dataservices",
                 "m": "http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"
             }
-            entries = root.findall("atom:entry", ns)
             encontrou = False
-
-            for entry in entries:
-                props = entry.find("m:properties", ns)
-                if props is None:
+            for entry in root.findall("atom:entry", ns):
+                parsed = self._extract_choco_entry(entry, ns)
+                if parsed is None:
                     continue
-                pkg_id_el = props.find("d:Id", ns)
-                title_el = props.find("d:Title", ns)
-                ver_el = props.find("d:Version", ns)
-
-                pkg_id = pkg_id_el.text.strip() if (pkg_id_el is not None and pkg_id_el.text) else ""
-                title = title_el.text.strip() if (title_el is not None and title_el.text) else pkg_id
-                ver = ver_el.text.strip() if (ver_el is not None and ver_el.text) else "-"
-
-                if pkg_id:
-                    encontrou = True
-                    row_pos = self.table.rowCount()
-                    self.table.insertRow(row_pos)
-                    self.table.setItem(row_pos, 0, QTableWidgetItem(pkg_id))
-                    self.table.setItem(row_pos, 1, QTableWidgetItem(title))
-                    self.table.setItem(row_pos, 2, QTableWidgetItem(ver))
+                encontrou = True
+                row_pos = self.table.rowCount()
+                self.table.insertRow(row_pos)
+                self.table.setItem(row_pos, 0, QTableWidgetItem(parsed[0]))
+                self.table.setItem(row_pos, 1, QTableWidgetItem(parsed[1]))
+                self.table.setItem(row_pos, 2, QTableWidgetItem(parsed[2]))
 
             if not encontrou:
                 QMessageBox.information(self, "Busca", f"Nenhum pacote encontrado para '{term}' no repositório do Chocolatey.")
@@ -263,10 +282,10 @@ class OnlineSearchDialog(QDialog):
             return fix_mojibake(raw_bytes.strip())
         try:
             return fix_mojibake(raw_bytes.decode("utf-8").strip())
-        except (UnicodeDecodeError, ValueError):
+        except UnicodeDecodeError:
             try:
                 return fix_mojibake(raw_bytes.decode("cp850").strip())
-            except (UnicodeDecodeError, ValueError):
+            except UnicodeDecodeError:
                 return fix_mojibake(raw_bytes.decode("utf-8", errors="replace").strip())
 
     def _show_winget_diagnostic(self, stderr: str, returncode: int):
@@ -281,14 +300,14 @@ class OnlineSearchDialog(QDialog):
     def _parse_chocolatey(self, stdout: str, silent_if_empty: bool = False) -> bool:
         if not stdout.strip():
             if not silent_if_empty:
-                QMessageBox.information(self, "Busca", "Nenhum pacote encontrado.")
+                QMessageBox.information(self, "Busca", MSG_NO_PKG_FOUND)
             return False
         linhas = stdout.splitlines()
         encontrou = False
         for linha in linhas:
-            linha = linha.strip()
-            if "|" in linha:
-                partes = linha.split("|")
+            clean_line = linha.strip()
+            if "|" in clean_line:
+                partes = clean_line.split("|")
                 if len(partes) >= 2:
                     encontrou = True
                     row_pos = self.table.rowCount()
@@ -297,24 +316,25 @@ class OnlineSearchDialog(QDialog):
                     self.table.setItem(row_pos, 1, QTableWidgetItem(partes[0].strip()))
                     self.table.setItem(row_pos, 2, QTableWidgetItem(partes[1].strip()))
         if not encontrou and not silent_if_empty:
-            QMessageBox.information(self, "Busca", "Nenhum pacote encontrado.")
+            QMessageBox.information(self, "Busca", MSG_NO_PKG_FOUND)
         return encontrou
+
+    @staticmethod
+    def _find_winget_table_start(linhas: list[str]) -> int:
+        for i, linha in enumerate(linhas):
+            if re.match(r"^[-─]{3,}", linha.strip()):
+                return i + 1
+        for i, linha in enumerate(linhas):
+            if re.search(r"\b(Id|Nome|Name|Versão|Version)\b", linha) and "  " in linha:
+                return i + 2
+        return -1
 
     def _parse_winget(self, stdout: str):
         linhas = stdout.splitlines()
-        start_idx = -1
-        for i, linha in enumerate(linhas):
-            if re.match(r"^[-─]{3,}", linha.strip()):
-                start_idx = i + 1
-                break
-        if start_idx == -1:
-            for i, linha in enumerate(linhas):
-                if re.search(r"\b(Id|Nome|Name|Versão|Version)\b", linha) and "  " in linha:
-                    start_idx = i + 2
-                    break
+        start_idx = self._find_winget_table_start(linhas)
         if start_idx == -1 or start_idx >= len(linhas):
             if re.search(r"(Nenhum|No package|Não foram|no packages)", stdout, re.I):
-                QMessageBox.information(self, "Busca", "Nenhum pacote encontrado.")
+                QMessageBox.information(self, "Busca", MSG_NO_PKG_FOUND)
             else:
                 QMessageBox.warning(self, "Formato", f"Não foi possível interpretar a saída.\n{stdout[:500]}")
             return
@@ -338,18 +358,20 @@ class OnlineSearchDialog(QDialog):
             QMessageBox.warning(self, "Erro", "Nenhuma linha interpretada.")
 
     def add_selected(self):
-        selected_rows = set(index.row() for index in self.table.selectedIndexes())
+        selected_rows = {index.row() for index in self.table.selectedIndexes()}
         for row in selected_rows:
-            self.selected_packages.append(self.table.item(row, 0).text())
+            pkg_item = self.table.item(row, 0)
+            if pkg_item is not None:
+                self.selected_packages.append(pkg_item.text())
         if self.selected_packages:
             self.accept()
         else:
-            QMessageBox.warning(self, "Aviso", "Selecione um pacote.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione um pacote.")
 
 
 class FetchSoftwareWorker(QThread):
-    finished = pyqtSignal(list)
-    error = pyqtSignal(str)
+    finished = pyqtSignal(list, arguments=["pacotes"])
+    error = pyqtSignal(str, arguments=["mensagem"])
 
     def __init__(self, target_pc, engine):
         super().__init__()
@@ -382,8 +404,8 @@ class FetchSoftwareWorker(QThread):
 
 
 class CheckUpdatesWorker(QThread):
-    finished = pyqtSignal(dict)
-    error = pyqtSignal(str)
+    finished = pyqtSignal(dict, arguments=["atualizacoes"])
+    error = pyqtSignal(str, arguments=["mensagem"])
 
     def __init__(self, target_pc, engine):
         super().__init__()
@@ -439,6 +461,11 @@ class SoftwareView(BaseView):
         "microsoft.windowsterminal",
     )
 
+    ORIGIN_COLORS = {
+        "Chocolatey": Qt.GlobalColor.cyan,
+        "Windows Registry": Qt.GlobalColor.yellow,
+    }
+
     def _open_glpi_config(self):
         from gui.dialogs.dialogs import GlpiConfigDialog
         dlg = GlpiConfigDialog(parent=self)
@@ -458,6 +485,16 @@ class SoftwareView(BaseView):
             "Câmaras (Camera/Image)": "Camera_Image",
         }
         self._setup_ui()
+
+    def _configure_header_modes(self, table: StandardTable, widths: list[int], stretch_col: int | None = None):
+        header = table.horizontalHeader()
+        if header is None:
+            return
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for col, width in enumerate(widths):
+            table.setColumnWidth(col, width)
+        if stretch_col is not None:
+            header.setSectionResizeMode(stretch_col, QHeaderView.ResizeMode.Stretch)
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
@@ -486,11 +523,10 @@ class SoftwareView(BaseView):
 
         self.lbl_motor = QLabel(" Motor:")
 
-        # DESIGN SYSTEM: ActionButton e SecondaryButton
-        self.btn_fetch = ActionButton("🔄 Listar Softwares (Inventário)", variant="primary")
+        self.btn_fetch = ActionButton(BTN_FETCH_TEXT, variant="primary")
         self.btn_fetch.clicked.connect(self.fetch_software)
 
-        self.btn_check_updates = ActionButton("🔎 Verificar Atualizações", variant="warning")
+        self.btn_check_updates = ActionButton(BTN_CHECK_UPDATES_TEXT, variant="warning")
         self.btn_check_updates.clicked.connect(self.check_updates)
 
         self.btn_glpi_config = SecondaryButton("⚙️ Config GLPI")
@@ -498,7 +534,6 @@ class SoftwareView(BaseView):
         self.btn_glpi_config.clicked.connect(self._open_glpi_config)
 
         target_layout.addWidget(self.btn_glpi_config)
-
         target_layout.addWidget(QLabel("Computador Alvo:"))
         target_layout.addWidget(self.inp_target)
         target_layout.addWidget(self.lbl_motor)
@@ -521,22 +556,14 @@ class SoftwareView(BaseView):
         header_lote = QHBoxLayout()
         header_lote.addStretch()
 
-        # DESIGN SYSTEM: SecondaryButton
         self.btn_clear_table = SecondaryButton("🧹 Limpar Lista")
         self.btn_clear_table.clicked.connect(self._clear_status_table)
         header_lote.addWidget(self.btn_clear_table)
         status_layout.addLayout(header_lote)
 
-        # DESIGN SYSTEM: StandardTable
         self.status_table = StandardTable(0, 6)
         self.status_table.setHorizontalHeaderLabels(["Computador Alvo", "Operação", "Início", "Fim", "Status Atual", "Resumo da Execução"])
-        self.status_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.status_table.setColumnWidth(0, 130)
-        self.status_table.setColumnWidth(1, 200)
-        self.status_table.setColumnWidth(2, 70)
-        self.status_table.setColumnWidth(3, 70)
-        self.status_table.setColumnWidth(4, 110)
-        self.status_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self._configure_header_modes(self.status_table, [130, 200, 70, 70, 110], stretch_col=5)
         self.status_table.setWordWrap(True)
         self.status_table.setMaximumHeight(160)
         self.status_table.cellDoubleClicked.connect(self._open_verbose_log_dialog)
@@ -544,7 +571,7 @@ class SoftwareView(BaseView):
         layout.addWidget(status_group)
 
     def on_tab_changed(self, index):
-        show_engine = index in [0, 1]
+        show_engine = index in (0, 1)
         self.cmb_engine.setVisible(show_engine)
         self.lbl_motor.setVisible(show_engine)
         self.btn_fetch.setVisible(index == 0)
@@ -555,8 +582,6 @@ class SoftwareView(BaseView):
         inv_layout = QVBoxLayout(tab_inv)
 
         actions_layout = QHBoxLayout()
-
-        # DESIGN SYSTEM: ActionButtons
         self.btn_upgrade = ActionButton("⭐ Atualizar Selecionados", variant="success")
         self.btn_upgrade.clicked.connect(lambda: self.execute_action("upgrade"))
 
@@ -601,13 +626,9 @@ class SoftwareView(BaseView):
         filter_layout.addWidget(self.inp_filter)
         inv_layout.addLayout(filter_layout)
 
-        # DESIGN SYSTEM: StandardTable
         self.table = StandardTable(0, 6)
-        self.table.setHorizontalHeaderLabels(["[ ]", "ID do Pacote", "Nome do Software", "Versão", "Nova Versão", "Origem"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(0, 40)
-        self.table.setColumnWidth(1, 210)
-        self.table.setColumnWidth(2, 260)
+        self.table.setHorizontalHeaderLabels(["[ ]", COL_PKG_ID, "Nome do Software", "Versão", "Nova Versão", "Origem"])
+        self._configure_header_modes(self.table, [40, 210, 260])
         inv_layout.addWidget(self.table)
         self.tabs.addTab(tab_inv, "1. Inventário e Desinstalação")
 
@@ -622,10 +643,11 @@ class SoftwareView(BaseView):
         self.btn_load_net.clicked.connect(self.carregar_softwares_da_rede)
         rede_layout.addWidget(self.btn_load_net)
 
-        # DESIGN SYSTEM: StandardTable
         self.tbl_offline = StandardTable(0, 2)
         self.tbl_offline.setHorizontalHeaderLabels(["Instalador na Rede", "Tamanho"])
-        self.tbl_offline.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        off_header = self.tbl_offline.horizontalHeader()
+        if off_header is not None:
+            off_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         rede_layout.addWidget(self.tbl_offline)
         split_layout.addWidget(frame_rede)
 
@@ -652,16 +674,9 @@ class SoftwareView(BaseView):
         inst_layout.addWidget(self.btn_install)
         self.tabs.addTab(tab_inst, "2. Nova Instalação (Rede/Nuvem)")
 
-    def _build_aba_drivers(self):
-        tab_drv = QWidget()
-        drv_layout = QHBoxLayout(tab_drv)
-
-        frame_backup = QGroupBox("📥 Coleta Inteligente (Backup para Rede)")
-        bkp_layout = QVBoxLayout(frame_backup)
-        bkp_layout.addWidget(QLabel("Selecione as categorias que deseja extrair:"))
-
-        self.list_coleta = QListWidget()
-        self.list_coleta.setStyleSheet("background-color: transparent; border: 1px solid #444;")
+    def _build_driver_category_list(self) -> QListWidget:
+        widget = QListWidget()
+        widget.setStyleSheet("background-color: transparent; border: 1px solid #444;")
         for name, cls in self.cat_map.items():
             if cls == "Todos":
                 continue
@@ -669,7 +684,17 @@ class SoftwareView(BaseView):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             item.setData(Qt.ItemDataRole.UserRole, cls)
-            self.list_coleta.addItem(item)
+            widget.addItem(item)
+        return widget
+
+    def _build_aba_drivers(self):
+        tab_drv = QWidget()
+        drv_layout = QHBoxLayout(tab_drv)
+
+        frame_backup = QGroupBox("📥 Coleta Inteligente (Backup para Rede)")
+        bkp_layout = QVBoxLayout(frame_backup)
+        bkp_layout.addWidget(QLabel("Selecione as categorias que deseja extrair:"))
+        self.list_coleta = self._build_driver_category_list()
         bkp_layout.addWidget(self.list_coleta)
 
         self.btn_coleta = ActionButton("⬇️ Iniciar Extração Inteligente", variant="primary")
@@ -680,17 +705,7 @@ class SoftwareView(BaseView):
         frame_deploy = QGroupBox("📤 Instalação (Deploy Offline Automático)")
         dep_layout = QVBoxLayout(frame_deploy)
         dep_layout.addWidget(QLabel("Selecione as categorias que deseja instalar:"))
-
-        self.list_deploy = QListWidget()
-        self.list_deploy.setStyleSheet("background-color: transparent; border: 1px solid #444;")
-        for name, cls in self.cat_map.items():
-            if cls == "Todos":
-                continue
-            item = QListWidgetItem(name)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Unchecked)
-            item.setData(Qt.ItemDataRole.UserRole, cls)
-            self.list_deploy.addItem(item)
+        self.list_deploy = self._build_driver_category_list()
         dep_layout.addWidget(self.list_deploy)
 
         self.btn_deploy = ActionButton("▶ Instalar no Alvo Automático", variant="success")
@@ -700,9 +715,14 @@ class SoftwareView(BaseView):
 
         self.tabs.addTab(tab_drv, "3. Gestão de Drivers (Offline)")
 
+    @staticmethod
+    def _cell_text(table: StandardTable, row: int, col: int) -> str:
+        item = table.item(row, col)
+        return item.text() if item is not None else ""
+
     def export_inventory_csv(self):
         if self.table.rowCount() == 0:
-            QMessageBox.warning(self, "Aviso", "Liste o inventário de um computador antes de exportar.")
+            QMessageBox.warning(self, MSG_WARNING, "Liste o inventário de um computador antes de exportar.")
             return
 
         target = self.inp_target.text().strip() or "ENDPOINT"
@@ -722,115 +742,103 @@ class SoftwareView(BaseView):
             count = 0
             with open(file_path, mode="w", newline="", encoding="utf-8-sig") as f:
                 writer = csv.writer(f, delimiter=";")
-                writer.writerow(["Computador", "ID do Pacote", "Nome do Software", "Versao Instalada", "Atualizacao Disponivel", "Motor/Origem"])
+                writer.writerow(["Computador", COL_PKG_ID, "Nome do Software", "Versao Instalada", "Atualizacao Disponivel", "Motor/Origem"])
 
                 for r in range(self.table.rowCount()):
                     if self.table.isRowHidden(r):
                         continue
-                    pkg_id = self.table.item(r, 1).text() if self.table.item(r, 1) else ""
-                    name = self.table.item(r, 2).text() if self.table.item(r, 2) else ""
-                    ver = self.table.item(r, 3).text() if self.table.item(r, 3) else ""
-                    avail = self.table.item(r, 4).text() if self.table.item(r, 4) else ""
-                    orig = self.table.item(r, 5).text() if self.table.item(r, 5) else ""
-                    writer.writerow([target, pkg_id, name, ver, avail, orig])
+                    writer.writerow([
+                        target,
+                        self._cell_text(self.table, r, 1),
+                        self._cell_text(self.table, r, 2),
+                        self._cell_text(self.table, r, 3),
+                        self._cell_text(self.table, r, 4),
+                        self._cell_text(self.table, r, 5),
+                    ])
                     count += 1
 
             QMessageBox.information(self, "Exportação Concluída", f"{count} software(s) exportado(s) com sucesso para:\n{file_path}")
         except Exception as e:
             QMessageBox.critical(self, "Erro ao Exportar", f"Falha ao salvar o arquivo:\n{e}")
 
-    def _open_verbose_log_dialog(self, row, col):
-        target = self.status_table.item(row, 0).text() if self.status_table.item(row, 0) else "N/A"
-        op = self.status_table.item(row, 1).text() if self.status_table.item(row, 1) else "N/A"
-        st = self.status_table.item(row, 4).text() if self.status_table.item(row, 4) else "N/A"
-        resumo_item = self.status_table.item(row, 5)
-        log_text = resumo_item.text() if resumo_item else "Sem detalhes registrados."
+    def _open_verbose_log_dialog(self, row: int, col: int):
+        target = self._cell_text(self.status_table, row, 0) or "N/A"
+        op = self._cell_text(self.status_table, row, 1) or "N/A"
+        st = self._cell_text(self.status_table, row, 4) or "N/A"
+        log_text = self._cell_text(self.status_table, row, 5) or "Sem detalhes registrados."
         ExecutionLogDialog(target, op, st, log_text, parent=self).exec()
+
+    def _checked_driver_categories(self, category_list: QListWidget) -> list[str]:
+        categorias: list[str] = []
+        for i in range(category_list.count()):
+            item = category_list.item(i)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                categorias.append(item.data(Qt.ItemDataRole.UserRole))
+        return categorias
+
+    def _prepare_driver_operation(self, target: str, template_name: str, categories: list[str], task_title: str):
+        try:
+            ps_script = load_ps_template("software", template_name, categories=",".join(categories), share_root=self.SHARE_ROOT)
+        except PsTemplateError as e:
+            QMessageBox.critical(self, "Erro", f"Template ausente: {e}")
+            return
+
+        credentials = None
+        if not self._is_local_target(target):
+            credentials = self._get_credentials()
+            if credentials is None:
+                return
+
+        reply = QMessageBox.question(self, "Confirmação", f"{task_title} em {target}?")
+        if reply == QMessageBox.StandardButton.Yes:
+            self._enqueue_task(target, f"{task_title} ({len(categories)} cats)", ps_script, credentials=credentials)
 
     def coletar_drivers(self):
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, MSG_WARNING, MSG_TARGET_REQUIRED)
             self.inp_target.setFocus()
             return
 
-        categorias = []
-        for i in range(self.list_coleta.count()):
-            item = self.list_coleta.item(i)
-            if item.checkState() == Qt.CheckState.Checked:
-                categorias.append(item.data(Qt.ItemDataRole.UserRole))
-
+        categorias = self._checked_driver_categories(self.list_coleta)
         if not categorias:
-            QMessageBox.warning(self, "Aviso", "Selecione pelo menos uma categoria.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione pelo menos uma categoria.")
             return
 
-        try:
-            ps_script = load_ps_template("software", "drivers_collect", categories=",".join(categorias), share_root=self.SHARE_ROOT)
-        except PsTemplateError as e:
-            QMessageBox.critical(self, "Erro", f"Template ausente: {e}")
-            return
-
-        credentials = None
-        if not self._is_local_target(target):
-            credentials = self._get_credentials()
-            if credentials is None:
-                return
-
-        reply = QMessageBox.question(self, "Confirmação", f"Coletar de {target}?")
-        if reply == QMessageBox.StandardButton.Yes:
-            self._enqueue_task(target, f"Backup Drivers ({len(categorias)} cats)", ps_script, credentials=credentials)
+        self._prepare_driver_operation(target, "drivers_collect", categorias, "Backup Drivers")
 
     def instalar_drivers(self):
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, MSG_WARNING, MSG_TARGET_REQUIRED)
             self.inp_target.setFocus()
             return
 
-        categorias = []
-        for i in range(self.list_deploy.count()):
-            item = self.list_deploy.item(i)
-            if item.checkState() == Qt.CheckState.Checked:
-                categorias.append(item.data(Qt.ItemDataRole.UserRole))
-
+        categorias = self._checked_driver_categories(self.list_deploy)
         if not categorias:
-            QMessageBox.warning(self, "Aviso", "Selecione pelo menos uma categoria.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione pelo menos uma categoria.")
             return
 
-        try:
-            ps_script = load_ps_template("software", "drivers_deploy", categories=",".join(categorias), share_root=self.SHARE_ROOT)
-        except PsTemplateError as e:
-            QMessageBox.critical(self, "Erro", f"Template ausente: {e}")
-            return
-
-        credentials = None
-        if not self._is_local_target(target):
-            credentials = self._get_credentials()
-            if credentials is None:
-                return
-
-        reply = QMessageBox.question(self, "Confirmação", f"Instalar em {target}?")
-        if reply == QMessageBox.StandardButton.Yes:
-            self._enqueue_task(target, f"Deploy Drivers ({len(categorias)} cats)", ps_script, credentials=credentials)
+        self._prepare_driver_operation(target, "drivers_deploy", categorias, "Deploy Drivers")
 
     def _clear_status_table(self):
-        linhas_para_remover = []
+        linhas_para_remover: list[int] = []
         for r in range(self.status_table.rowCount()):
-            s = (self.status_table.item(r, 4).text().lower() if self.status_table.item(r, 4) else "")
+            s = self._cell_text(self.status_table, r, 4).lower()
             if not ("execut" in s or "pendente" in s or "aguard" in s):
                 linhas_para_remover.append(r)
         for r in sorted(linhas_para_remover, reverse=True):
             self.status_table.removeRow(r)
 
     def _get_credentials(self):
-        cached = getattr(self.main_window, 'get_cached_credentials', None)
+        cached = getattr(self.main_window, "get_cached_credentials", None)
         if cached:
             c = cached()
             if c:
                 return c
         saved = CredentialStore.load()
         if saved:
-            s = getattr(self.main_window, 'set_cached_credentials', None)
+            s = getattr(self.main_window, "set_cached_credentials", None)
             if s:
                 s(saved["user"], saved["pass"])
             return saved
@@ -842,49 +850,61 @@ class SoftwareView(BaseView):
 
         if dlg.remember:
             CredentialStore.save(f"{dominio}\\{usuario}", dlg.password)
-        s = getattr(self.main_window, 'set_cached_credentials', None)
+        s = getattr(self.main_window, "set_cached_credentials", None)
         if s:
             s(f"{dominio}\\{usuario}", dlg.password)
         return {"user": f"{dominio}\\{usuario}", "pass": dlg.password, "vnc_pass": dlg.password}
 
     @staticmethod
     def _is_local_target(target: str) -> bool:
-        import socket
         t = (target or "").strip().lower()
         return t in ("localhost", "127.0.0.1", "::1", socket.gethostname().lower())
 
-    def _b64(self, text):
-        return base64.b64encode(str(text).encode('utf-8')).decode('ascii')
+    @staticmethod
+    def _b64(text) -> str:
+        return base64.b64encode(str(text).encode("utf-8")).decode("ascii")
+
+    def _checked_offline_packages(self) -> list[str]:
+        offline: list[str] = []
+        for r in range(self.tbl_offline.rowCount()):
+            item = self.tbl_offline.item(r, 0)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                offline.append(item.text())
+        return offline
+
+    @staticmethod
+    def _resolve_install_origin_label(has_offline: bool, has_online: bool, engine: str) -> str:
+        if has_offline and has_online:
+            return f"Rede+{engine}"
+        if has_offline:
+            return "Rede"
+        return engine
 
     def start_software_install(self):
         target = self.inp_target.text().strip()
         if not target:
-            return self.inp_target.setFocus()
+            self.inp_target.setFocus()
+            return
 
         engine = self.cmb_engine.currentText()
-        offline = [
-            self.tbl_offline.item(r, 0).text()
-            for r in range(self.tbl_offline.rowCount())
-            if self.tbl_offline.item(r, 0).checkState() == Qt.CheckState.Checked
-        ]
+        offline = self._checked_offline_packages()
         online = [s.strip() for s in self.inp_custom_soft.text().split(",") if s.strip()]
 
         if not offline and not online:
-            return QMessageBox.warning(self, "Aviso", "Selecione pacotes para instalar.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione pacotes para instalar.")
+            return
 
         try:
-            pacotes_online_str = ",".join(online) if online else ""
-            pacotes_offline_str = ",".join(offline) if offline else ""
-
             ps_script = load_ps_template(
                 "software", "software_install",
                 engine_b64=self._b64(engine),
                 share_root_b64=self._b64(self.SHARE_ROOT),
-                pacotes_online_b64=self._b64(pacotes_online_str),
-                pacotes_offline_b64=self._b64(pacotes_offline_str)
+                pacotes_online_b64=self._b64(",".join(online)),
+                pacotes_offline_b64=self._b64(",".join(offline))
             )
         except PsTemplateError as e:
-            return QMessageBox.critical(self, "Erro", f"Template ausente: {e}")
+            QMessageBox.critical(self, "Erro", f"Template ausente: {e}")
+            return
 
         credentials = None
         if offline and not self._is_local_target(target):
@@ -893,43 +913,44 @@ class SoftwareView(BaseView):
                 return
 
         todos = offline + online
-        sufixo = ", ".join(todos[:3]) + (f" (+{len(todos)-3})" if len(todos) > 3 else "")
-
-        if offline and online:
-            origem_lbl = f"Rede+{engine}"
-        elif offline:
-            origem_lbl = "Rede"
-        else:
-            origem_lbl = engine
-
+        sufixo = ", ".join(todos[:3]) + (f" (+{len(todos) - 3})" if len(todos) > 3 else "")
+        origem_lbl = self._resolve_install_origin_label(bool(offline), bool(online), engine)
         self._enqueue_task(target, f"Instalar ({origem_lbl}): {sufixo}", ps_script, credentials=credentials)
 
-    def execute_action(self, action):
+    def _selected_inventory_packages(self) -> list[str]:
+        pkgs: list[str] = []
+        for r in range(self.table.rowCount()):
+            cell_w = self.table.cellWidget(r, 0)
+            chk = cell_w.findChild(QCheckBox) if cell_w is not None else None
+            if chk is not None and chk.isChecked():
+                pkg_id = self._cell_text(self.table, r, 1)
+                if pkg_id:
+                    pkgs.append(pkg_id)
+        return pkgs
+
+    def execute_action(self, action: str):
         target, engine = self.inp_target.text().strip(), self.cmb_engine.currentText()
         if not target:
-            return self.inp_target.setFocus()
+            self.inp_target.setFocus()
+            return
 
-        pkgs = [
-            self.table.item(r, 1).text()
-            for r in range(self.table.rowCount())
-            if self.table.cellWidget(r, 0) and self.table.cellWidget(r, 0).findChild(QCheckBox).isChecked()
-        ]
+        pkgs = self._selected_inventory_packages()
         if not pkgs:
-            return QMessageBox.warning(self, "Aviso", "Selecione pacotes.")
+            QMessageBox.warning(self, MSG_WARNING, "Selecione pacotes.")
+            return
 
         try:
-            pacotes_str = ",".join(pkgs)
             force_flag = "--force" if (self.chk_force_close.isChecked() and action == "upgrade") else ""
-
             ps_script = load_ps_template(
                 "software", "software_action",
                 action_b64=self._b64(action),
                 engine_b64=self._b64(engine),
                 force_flag_b64=self._b64(force_flag),
-                pacotes_b64=self._b64(pacotes_str)
+                pacotes_b64=self._b64(",".join(pkgs))
             )
         except PsTemplateError as e:
-            return QMessageBox.critical(self, "Erro", f"Template ausente: {e}")
+            QMessageBox.critical(self, "Erro", f"Template ausente: {e}")
+            return
 
         if QMessageBox.question(self, "Ação", f"Executar {action} em {len(pkgs)} pacote(s)?") == QMessageBox.StandardButton.Yes:
             self._enqueue_task(target, f"{action.capitalize()} ({engine})", ps_script, credentials=None)
@@ -972,38 +993,28 @@ class SoftwareView(BaseView):
     def _is_system_app(self, pkg_id: str, pkg_name: str) -> bool:
         low_id = (pkg_id or "").lower()
         low_name = (pkg_name or "").lower()
-        for pat in self.SYSTEM_APP_PATTERNS:
-            if low_id.startswith(pat) or pat in low_id:
-                return True
-        if low_id.startswith("msix\\") or "redistributable" in low_name or "edge webview2" in low_name:
+        if any(low_id.startswith(pat) or pat in low_id for pat in self.SYSTEM_APP_PATTERNS):
             return True
-        return False
+        return low_id.startswith("msix\\") or "redistributable" in low_name or "edge webview2" in low_name
+
+    def _row_matches_filter(self, row: int, query: str, only_upd: bool, hide_sys: bool) -> bool:
+        id_txt = self._cell_text(self.table, row, 1)
+        name_txt = self._cell_text(self.table, row, 2)
+        if query and not ((query in id_txt.lower()) or (query in name_txt.lower())):
+            return False
+        if hide_sys and self._is_system_app(id_txt, name_txt):
+            return False
+        if only_upd and self._cell_text(self.table, row, 4).strip() in ("-", ""):
+            return False
+        return True
 
     def apply_filters(self, *args):
-        t = self.inp_filter.text().lower().strip()
+        query = self.inp_filter.text().lower().strip()
         only_upd = self.chk_only_updates.isChecked()
         hide_sys = self.chk_hide_system.isChecked()
 
         for r in range(self.table.rowCount()):
-            id_item = self.table.item(r, 1)
-            name_item = self.table.item(r, 2)
-            id_txt = id_item.text() if id_item else ""
-            name_txt = name_item.text() if name_item else ""
-
-            match = True
-            if t:
-                match = (t in id_txt.lower()) or (t in name_txt.lower())
-
-            if match and hide_sys:
-                if self._is_system_app(id_txt, name_txt):
-                    match = False
-
-            if match and only_upd:
-                av = self.table.item(r, 4)
-                if not av or av.text().strip() in ["-", ""]:
-                    match = False
-
-            self.table.setRowHidden(r, not match)
+            self.table.setRowHidden(r, not self._row_matches_filter(r, query, only_upd, hide_sys))
 
         visible_count = sum(1 for r in range(self.table.rowCount()) if not self.table.isRowHidden(r))
         if only_upd:
@@ -1014,7 +1025,8 @@ class SoftwareView(BaseView):
     def fetch_software(self):
         target, engine = self.inp_target.text().strip(), self.cmb_engine.currentText()
         if not target:
-            return self.inp_target.setFocus()
+            self.inp_target.setFocus()
+            return
         self.btn_fetch.setEnabled(False)
         self.btn_check_updates.setEnabled(False)
         self.btn_fetch.setText(f"Lendo {engine}...")
@@ -1056,22 +1068,19 @@ class SoftwareView(BaseView):
 
             orig = pkg.get("Origin", "Winget")
             item_orig = QTableWidgetItem(orig)
-            item_orig.setForeground(
-                Qt.GlobalColor.cyan if orig == "Chocolatey"
-                else Qt.GlobalColor.yellow if orig == "Windows Registry"
-                else Qt.GlobalColor.green
-            )
+            item_orig.setForeground(self.ORIGIN_COLORS.get(orig, Qt.GlobalColor.green))
             self.table.setItem(r, 5, item_orig)
 
         self.table.setSortingEnabled(True)
         self.btn_fetch.setEnabled(True)
         self.btn_check_updates.setEnabled(True)
-        self.btn_fetch.setText("🔄 Listar Softwares (Inventário)")
+        self.btn_fetch.setText(BTN_FETCH_TEXT)
         self.apply_filters()
 
     def check_updates(self):
         if self.table.rowCount() == 0:
-            return QMessageBox.warning(self, "Aviso", "Liste os softwares primeiro.")
+            QMessageBox.warning(self, MSG_WARNING, "Liste os softwares primeiro.")
+            return
         self.btn_fetch.setEnabled(False)
         self.btn_check_updates.setEnabled(False)
         self.btn_check_updates.setText("Buscando...")
@@ -1084,14 +1093,15 @@ class SoftwareView(BaseView):
         self.table.setSortingEnabled(False)
         self.btn_fetch.setEnabled(True)
         self.btn_check_updates.setEnabled(True)
-        self.btn_check_updates.setText("🔎 Verificar Atualizações")
+        self.btn_check_updates.setText(BTN_CHECK_UPDATES_TEXT)
         if not updates_dict:
-            return QMessageBox.information(self, "Atualizações", "Nenhuma atualização encontrada.")
+            QMessageBox.information(self, "Atualizações", "Nenhuma atualização encontrada.")
+            return
 
         upd_lower = {k.lower(): v for k, v in updates_dict.items()}
         for r in range(self.table.rowCount()):
             id_item = self.table.item(r, 1)
-            if id_item and id_item.text().lower() in upd_lower:
+            if id_item is not None and id_item.text().lower() in upd_lower:
                 it = QTableWidgetItem(upd_lower[id_item.text().lower()])
                 it.setForeground(Qt.GlobalColor.green)
                 self.table.setItem(r, 4, it)
@@ -1101,18 +1111,17 @@ class SoftwareView(BaseView):
     def show_error(self, err):
         self.btn_fetch.setEnabled(True)
         self.btn_check_updates.setEnabled(True)
-        self.btn_fetch.setText("🔄 Listar Softwares (Inventário)")
-        self.btn_check_updates.setText("🔎 Verificar Atualizações")
+        self.btn_fetch.setText(BTN_FETCH_TEXT)
+        self.btn_check_updates.setText(BTN_CHECK_UPDATES_TEXT)
         QMessageBox.critical(self, "Erro", f"Falha na comunicação:\n{fix_mojibake(str(err))}")
 
     def toggle_select_all(self, state):
         c = state == Qt.CheckState.Checked.value
         for r in range(self.table.rowCount()):
             w = self.table.cellWidget(r, 0)
-            if w:
-                chk = w.findChild(QCheckBox)
-                if chk:
-                    chk.setChecked(False if self.table.isRowHidden(r) else c)
+            chk = w.findChild(QCheckBox) if w is not None else None
+            if chk is not None:
+                chk.setChecked(False if self.table.isRowHidden(r) else c)
 
     def update_status_start(self, t, st, rs):
         try:
@@ -1121,10 +1130,26 @@ class SoftwareView(BaseView):
         except Exception:
             pass
 
+    @staticmethod
+    def _build_finish_summary(status_final: str, payload: dict) -> str:
+        resumo = f"Status: {status_final}"
+        processed = payload.get("PacotesProcessados")
+        if isinstance(processed, list):
+            for pct in processed:
+                if isinstance(pct, dict):
+                    log_txt = fix_mojibake(str(pct.get("Log", "")).strip())
+                    software_txt = fix_mojibake(str(pct.get("Software", "")).strip())
+                    resumo += f"\n- {software_txt}: {log_txt}"
+        if "Detalhes" in payload:
+            det = payload.get("Detalhes")
+            det_str = "\n".join(fix_mojibake(str(item)) for item in det) if isinstance(det, list) else fix_mojibake(str(det))
+            resumo += "\n" + det_str
+        return resumo
+
     def update_status_finish(self, t, s, j, st, rs, f):
         try:
-            j = j if isinstance(j, dict) else {}
-            status_final = str(j.get("StatusFinal", s or "Concluído"))
+            payload = j if isinstance(j, dict) else {}
+            status_final = str(payload.get("StatusFinal", s or "Concluído"))
             st.setText(status_final)
             f.setText(datetime.now().strftime("%H:%M:%S"))
 
@@ -1136,18 +1161,7 @@ class SoftwareView(BaseView):
             else:
                 st.setForeground(Qt.GlobalColor.darkYellow)
 
-            resumo = f"Status: {status_final}"
-            if "PacotesProcessados" in j and isinstance(j["PacotesProcessados"], list):
-                for pct in j["PacotesProcessados"]:
-                    if isinstance(pct, dict):
-                        log_txt = fix_mojibake(str(pct.get("Log", "")).strip())
-                        software_txt = fix_mojibake(str(pct.get("Software", "")).strip())
-                        resumo += f"\n- {software_txt}: {log_txt}"
-            if "Detalhes" in j:
-                d = j.get("Detalhes")
-                det_str = "\n".join(fix_mojibake(str(item)) for item in d) if isinstance(d, list) else fix_mojibake(str(d))
-                resumo += "\n" + det_str
-            rs.setText(resumo)
+            rs.setText(self._build_finish_summary(status_final, payload))
             self.status_table.resizeRowToContents(st.row())
         except Exception as exc:
             log.error(f"Erro ao atualizar status_table: {exc}")
@@ -1172,7 +1186,8 @@ class SoftwareView(BaseView):
         self.tbl_offline.setRowCount(0)
         try:
             if not os.path.exists(self.network_software_path):
-                return QMessageBox.warning(self, "Aviso", "Caminho inacessível.")
+                QMessageBox.warning(self, MSG_WARNING, "Caminho inacessível.")
+                return
             arqs = [f for f in os.listdir(self.network_software_path) if f.lower().endswith((".msi", ".exe"))]
             for a in sorted(arqs):
                 r = self.tbl_offline.rowCount()

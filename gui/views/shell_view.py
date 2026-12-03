@@ -1,4 +1,5 @@
 import base64
+from typing import Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QTextCursor
@@ -18,6 +19,8 @@ from core.remote_connection import RemoteConnectionManager
 from core.text_utils import fix_mojibake
 from gui.views.base_view import BaseView
 from gui.widgets.ui_components import ActionButton
+
+_qt_signal: Any = pyqtSignal
 
 NETWORK_SHORTCUTS = [
     ("Resetar Rede (DNS / ARP / NetBIOS)", "ipconfig /flushdns; arp -d *; nbtstat -R; nbtstat -RR; ipconfig /registerdns; Write-Output 'Cache DNS, ARP e NetBIOS resetados com sucesso.'"),
@@ -43,17 +46,16 @@ NETWORK_SHORTCUTS = [
 
 def format_console_html(raw_text: str) -> str:
     cleaned = fix_mojibake(str(raw_text or ""))
-    escaped = (
+    return (
         cleaned.replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("\n", "<br>")
     )
-    return escaped
 
 
 class ShellWorker(QThread):
-    finished = pyqtSignal(str)
+    finished = _qt_signal(str)
 
     def __init__(self, target_pc, command):
         super().__init__()
@@ -104,7 +106,7 @@ class ShellView(BaseView):
 
         self.inp_target = QLineEdit()
         self.inp_target.setFixedHeight(32)
-        self.inp_target.setPlaceholderText("Ex: HUL-WK-... ou 192.168....")
+        self.inp_target.setPlaceholderText("Ex: HUL-WK-... ou 10.8.128....")
         self.inp_target.setStyleSheet("padding: 0 10px;")
         self.inp_target.textChanged.connect(self._force_uppercase)
 

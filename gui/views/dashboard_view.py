@@ -5,6 +5,7 @@ import socket
 import subprocess
 import time
 from datetime import datetime
+from typing import Any
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -15,6 +16,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -27,6 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.config import get_glpi_oauth, get_share_root
 from core.credential_store import CredentialStore
 from core.ps_loader import PsTemplateError, load_ps_template
 from core.remote_connection import RemoteConnectionManager
@@ -35,6 +38,29 @@ from gui.dialogs.dialogs import CredentialDialog
 from gui.views.base_view import BaseView
 from gui.widgets.ui_components import ActionButton, SecondaryButton, StandardTable
 from infrastructure.repositories.execution_repository import ExecutionRepository
+
+LBL_AVISO = "Aviso"
+LBL_ERRO_INTERNO = "Erro Interno"
+LBL_REPAIR_BTN = "🔧 Reparar/Instalar"
+LBL_WOL_BTN = "📡 WoL"
+LBL_ASSISTENCIA_RAPIDA = "Assistência Rápida"
+LBL_SEM_DESCRICAO = "Sem descrição"
+MSG_INFORME_ALVO = "Informe o computador alvo."
+MOD_ENERGIA = "[Dashboard] Energia"
+
+_qt_signal: Any = pyqtSignal
+
+
+def _make_label(text: str, align: Qt.AlignmentFlag | None = None) -> QLabel:
+    lbl = QLabel(text)
+    if align is not None:
+        lbl.setAlignment(align)
+    return lbl
+
+
+def _spawn_process(program: str, arguments: list[str] | None = None) -> None:
+    cmd = [program, *(arguments or [])]
+    subprocess.Popen(cmd)  # NOSONAR
 
 
 def _format_last_use(dt_str: str) -> str:
@@ -66,7 +92,7 @@ def _is_temp_profile(profile_dict: dict) -> bool:
     return name == "TEMP" or name.startswith("TEMP.")
 
 
-def format_profile_session_status(profile_dict: dict, logged_names: set = None) -> tuple[str, Qt.GlobalColor | None, bool]:
+def format_profile_session_status(profile_dict: dict, logged_names: set | None = None) -> tuple[str, Qt.GlobalColor | None, bool]:
     """Retorna (texto_status, cor_qt, pode_fazer_logoff)."""
     logged_names = logged_names or set()
     name = str(profile_dict.get("Name", "?"))
@@ -125,11 +151,33 @@ def format_smart_badge(disk_type: str, smart_status: str) -> str:
     return f"[{dtype}] S.M.A.R.T.: <span style='color: {color}; font-weight: bold;'>{smart}</span>"
 
 
-def _activate_header_click_sort(table, col: int):
-    if not table.isSortingEnabled():
-        table.horizontalHeader().setSortIndicatorShown(True)
+def _activate_header_click_sort(table: StandardTable, col: int):
+    header: QHeaderView | None = table.horizontalHeader()
+    if header is not None and not table.isSortingEnabled():
+        header.setSortIndicatorShown(True)
         table.setSortingEnabled(True)
         table.sortItems(col, Qt.SortOrder.AscendingOrder)
+
+
+def _format_colored_field(prefix: str, value: str, color: str) -> str:
+    return f"{prefix}: <span style='color: {color}; font-weight: bold;'>{value}</span>"
+
+
+def _format_service_html(label: str, val: str) -> str:
+    if "Ativo" in val:
+        color = "#4CAF50"
+    elif "Parado" in val:
+        color = "#f44336"
+    else:
+        color = "#888888"
+    return _format_colored_field(label, val, color)
+
+
+def _format_reboot_html(reboot: str) -> str:
+    if "Pendente" in reboot:
+        return _format_colored_field("Reboot", f"⚠️ {reboot}", "#f0ad4e")
+    color = "#4CAF50" if reboot == "OK" else "#888888"
+    return _format_colored_field("Reboot", reboot, color)
 
 
 class ProfilesDialog(QDialog):
@@ -152,7 +200,7 @@ class ProfilesDialog(QDialog):
         disc_count = sum(1 for p in profiles if str(p.get("SessionState", "")).lower() in ("desconectado", "carregado"))
 
         header_layout = QHBoxLayout()
-        info = QLabel(
+        info = _make_label(
             f"<b>Total: {len(profiles)}</b> &nbsp;|&nbsp; "
             f"Normais: <b>{normal_count}</b> &nbsp;|&nbsp; "
             f"<span style='color: #f0ad4e;'>TEMP*: <b>{temp_count}</b></span> &nbsp;|&nbsp; "
@@ -171,10 +219,12 @@ class ProfilesDialog(QDialog):
 
         self.table = StandardTable(0, 3)
         self.table.setHorizontalHeaderLabels(["Usuário / Pasta", "Último Acesso", "Status da Sessão"])
-        self.table.horizontalHeader().resizeSection(0, 260)
-        self.table.horizontalHeader().resizeSection(1, 160)
-        self.table.horizontalHeader().setSortIndicatorShown(False)
-        self.table.horizontalHeader().sectionClicked.connect(lambda col: _activate_header_click_sort(self.table, col))
+        header = self.table.horizontalHeader()
+        if header is not None:
+            header.resizeSection(0, 260)
+            header.resizeSection(1, 160)
+            header.setSortIndicatorShown(False)
+            header.sectionClicked.connect(lambda col: _activate_header_click_sort(self.table, col))
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
 
@@ -195,7 +245,9 @@ class ProfilesDialog(QDialog):
 
     def _populate(self):
         self.table.setSortingEnabled(False)
-        self.table.horizontalHeader().setSortIndicatorShown(False)
+        header = self.table.horizontalHeader()
+        if header is not None:
+            header.setSortIndicatorShown(False)
         self.table.setRowCount(0)
         profiles_sorted = _sort_profiles(self.all_profiles, self.logged_names)
 
@@ -229,10 +281,12 @@ class ProfilesDialog(QDialog):
     def _logoff_selected(self):
         row = self.table.currentRow()
         if row < 0:
-            QMessageBox.warning(self, "Aviso", "Selecione um usuário na tabela.")
+            QMessageBox.warning(self, LBL_AVISO, "Selecione um usuário na tabela.")
             return
         item = self.table.item(row, 0)
         p_data = item.data(Qt.ItemDataRole.UserRole) if item else {}
+        if not isinstance(p_data, dict):
+            p_data = {}
         _, _, can_logoff = format_profile_session_status(p_data, self.logged_names)
         if not can_logoff:
             QMessageBox.information(self, "Sessão Inativa", f"O perfil '{p_data.get('Name', '')}' não está com sessão aberta no momento.")
@@ -248,26 +302,30 @@ class ProfilesDialog(QDialog):
         row = item.row()
         name_item = self.table.item(row, 0)
         p_data = name_item.data(Qt.ItemDataRole.UserRole) if name_item else {}
+        if not isinstance(p_data, dict):
+            p_data = {}
         username = p_data.get("Name", "")
         _, _, can_logoff = format_profile_session_status(p_data, self.logged_names)
 
         menu = QMenu(self)
         act_copy = menu.addAction(f"📋 Copiar usuário '{username}'")
-        act_logoff = None
-        if can_logoff:
-            act_logoff = menu.addAction(f"🚪 Fazer Logoff apenas de '{username}'")
+        act_logoff = menu.addAction(f"🚪 Fazer Logoff apenas de '{username}'") if can_logoff else None
 
-        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        viewport = self.table.viewport()
+        global_pos = viewport.mapToGlobal(pos) if viewport is not None else pos
+        chosen = menu.exec(global_pos)
         if chosen == act_copy:
-            QApplication.clipboard().setText(username)
+            clipboard = QApplication.clipboard()
+            if clipboard is not None:
+                clipboard.setText(username)
         elif act_logoff and chosen == act_logoff and self.on_logoff_callback:
             self.on_logoff_callback(username, p_data.get("SessionId"))
             self.close()
 
 
 class PingTrackerWorker(QThread):
-    success = pyqtSignal(str)
-    timeout = pyqtSignal(str)
+    success = _qt_signal(str)
+    timeout = _qt_signal(str)
 
     def __init__(self, target_pc):
         super().__init__()
@@ -276,11 +334,11 @@ class PingTrackerWorker(QThread):
     def run(self):
         for _ in range(60):
             res = subprocess.run(
-                f"ping -n 1 -w 1000 {self.target_pc}",
-                capture_output=True, text=True, shell=True,
+                ["ping", "-n", "1", "-w", "1000", str(self.target_pc)],
+                capture_output=True, text=True,
                 creationflags=subprocess.CREATE_NO_WINDOW
             )
-            if "TTL=" in res.stdout:
+            if "TTL=" in (res.stdout or ""):
                 self.success.emit(self.target_pc)
                 return
             time.sleep(5)
@@ -288,8 +346,8 @@ class PingTrackerWorker(QThread):
 
 
 class TelemetryWorker(QThread):
-    finished = pyqtSignal(dict)
-    error = pyqtSignal(str)
+    finished = _qt_signal(dict)
+    error = _qt_signal(str)
 
     def __init__(self, target_pc):
         super().__init__()
@@ -326,18 +384,17 @@ class DashboardView(BaseView):
 
     @property
     def NETWORK_SOFTWARE_SHARE(self):
-        import os
-
-        from core.config import get_share_root
         return os.path.join(get_share_root(), "Softwares")
 
-    def __init__(self, main_window_ref=None, exec_repo: ExecutionRepository = None):
+    def __init__(self, main_window_ref=None, exec_repo: ExecutionRepository | None = None):
         super().__init__(main_window_ref)
         self.queue_manager = getattr(main_window_ref, "queue_manager", None) or TaskQueueManager(max_threads=5)
         self.exec_repo = exec_repo or ExecutionRepository()
         self.is_fetching = False
         self._last_anydesk_id = ""
         self._last_computer_desc = ""
+        self._last_profiles_list: list = []
+        self._last_logged_names: set = set()
         self._setup_ui()
 
     @staticmethod
@@ -377,7 +434,7 @@ class DashboardView(BaseView):
         main_layout.setContentsMargins(20, 20, 20, 20)
         main_layout.setSpacing(15)
 
-        title = QLabel("Dashboard & Diagnóstico Operacional")
+        title = _make_label("Dashboard & Diagnóstico Operacional")
         title.setStyleSheet("font-size: 24px; font-weight: bold; color: #4a90e2;")
         main_layout.addWidget(title)
 
@@ -394,10 +451,10 @@ class DashboardView(BaseView):
         self.btn_fetch = ActionButton("🔄 Carregar Telemetria", variant="primary")
         self.btn_fetch.clicked.connect(self.fetch_telemetry)
 
-        self.lbl_last_sync = QLabel(" Última atualização: -")
+        self.lbl_last_sync = _make_label(" Última atualização: -")
         self.lbl_last_sync.setStyleSheet("color: #888; font-style: italic; font-weight: bold;")
 
-        target_layout.addWidget(QLabel("Computador Alvo:"))
+        target_layout.addWidget(_make_label("Computador Alvo:"))
         target_layout.addWidget(self.inp_target)
         target_layout.addWidget(self.btn_fetch)
         target_layout.addWidget(self.lbl_last_sync)
@@ -410,7 +467,7 @@ class DashboardView(BaseView):
 
         self.cmb_remote = QComboBox()
         self.cmb_remote.setFixedHeight(32)
-        self.cmb_remote.addItems(["RDP (Windows)", "VNC Viewer", "AnyDesk", "Assistência Rápida"])
+        self.cmb_remote.addItems(["RDP (Windows)", "VNC Viewer", "AnyDesk", LBL_ASSISTENCIA_RAPIDA])
         self.cmb_remote.setStyleSheet("padding: 0 10px; font-weight: bold;")
 
         self.btn_connect = ActionButton("▶ Conectar", variant="primary")
@@ -425,10 +482,10 @@ class DashboardView(BaseView):
         self.cmb_agent_repair.addItem("🛠️ Reparar Todos (Zabbix+VNC+GLPI+Info)", "all")
         self.cmb_agent_repair.setStyleSheet("padding: 0 10px; font-weight: bold;")
 
-        self.btn_repair_agent = ActionButton("🔧 Reparar/Instalar", variant="success")
+        self.btn_repair_agent = ActionButton(LBL_REPAIR_BTN, variant="success")
         self.btn_repair_agent.clicked.connect(self.action_repair_agent)
 
-        self.btn_wol = ActionButton("📡 WoL", variant="success")
+        self.btn_wol = ActionButton(LBL_WOL_BTN, variant="success")
         self.btn_wol.setToolTip("Enviar pacote mágico Wake-on-LAN")
         self.btn_wol.clicked.connect(self.action_wol)
 
@@ -475,13 +532,13 @@ class DashboardView(BaseView):
         sys_grid = QGridLayout()
         sys_grid.setSpacing(8)
 
-        self.lbl_hostname = QLabel("Hostname: -")
+        self.lbl_hostname = _make_label("Hostname: -")
 
         desc_row = QWidget()
         desc_row_layout = QHBoxLayout(desc_row)
         desc_row_layout.setContentsMargins(0, 0, 0, 0)
         desc_row_layout.setSpacing(6)
-        self.lbl_desc = QLabel("Descrição (Local): -")
+        self.lbl_desc = _make_label("Descrição (Local): -")
         self.btn_edit_desc = SecondaryButton("✏️")
         self.btn_edit_desc.setFixedSize(24, 22)
         self.btn_edit_desc.setToolTip("Editar remotamente a Descrição (Local / Setor) deste computador")
@@ -490,23 +547,23 @@ class DashboardView(BaseView):
         desc_row_layout.addWidget(self.btn_edit_desc)
         desc_row_layout.addStretch()
 
-        self.lbl_hw_model = QLabel("Equipamento: -")
-        self.lbl_serial = QLabel("Serial / BIOS: -")
-        self.lbl_os = QLabel("SO: -")
-        self.lbl_uptime = QLabel("Uptime: -")
-        self.lbl_ip = QLabel("IP: -")
-        self.lbl_mac = QLabel("MAC: -")
-        self.lbl_av = QLabel("Antivírus: -")
+        self.lbl_hw_model = _make_label("Equipamento: -")
+        self.lbl_serial = _make_label("Serial / BIOS: -")
+        self.lbl_os = _make_label("SO: -")
+        self.lbl_uptime = _make_label("Uptime: -")
+        self.lbl_ip = _make_label("IP: -")
+        self.lbl_mac = _make_label("MAC: -")
+        self.lbl_av = _make_label("Antivírus: -")
 
-        self.lbl_rdp = QLabel("RDP: -")
-        self.lbl_vnc = QLabel("VNC: -")
-        self.lbl_anydesk = QLabel("AnyDesk ID: -")
-        self.lbl_wol = QLabel("WoL (OS): -")
-        self.lbl_zabbix = QLabel("Zabbix: -")
-        self.lbl_glpi = QLabel("GLPI: -")
-        self.lbl_desktopinfo = QLabel("Desktop Info: -")
-        self.lbl_winget = QLabel("Winget: -")
-        self.lbl_reboot = QLabel("Reboot: -")
+        self.lbl_rdp = _make_label("RDP: -")
+        self.lbl_vnc = _make_label("VNC: -")
+        self.lbl_anydesk = _make_label("AnyDesk ID: -")
+        self.lbl_wol = _make_label("WoL (OS): -")
+        self.lbl_zabbix = _make_label("Zabbix: -")
+        self.lbl_glpi = _make_label("GLPI: -")
+        self.lbl_desktopinfo = _make_label("Desktop Info: -")
+        self.lbl_winget = _make_label("Winget: -")
+        self.lbl_reboot = _make_label("Reboot: -")
 
         for lbl in [
             self.lbl_hostname, self.lbl_desc, self.lbl_hw_model, self.lbl_serial,
@@ -548,18 +605,16 @@ class DashboardView(BaseView):
         counters.setSpacing(20)
 
         v_prof = QVBoxLayout()
-        self.lbl_profiles_count = QLabel("-")
+        self.lbl_profiles_count = _make_label("-", Qt.AlignmentFlag.AlignCenter)
         self.lbl_profiles_count.setStyleSheet("font-size: 22px; font-weight: bold; color: #2a7de1;")
-        self.lbl_profiles_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v_prof.addWidget(self.lbl_profiles_count)
-        v_prof.addWidget(QLabel("Perfis na Máquina", alignment=Qt.AlignmentFlag.AlignCenter))
+        v_prof.addWidget(_make_label("Perfis na Máquina", Qt.AlignmentFlag.AlignCenter))
 
         v_log = QVBoxLayout()
-        self.lbl_logged_count = QLabel("-")
+        self.lbl_logged_count = _make_label("-", Qt.AlignmentFlag.AlignCenter)
         self.lbl_logged_count.setStyleSheet("font-size: 22px; font-weight: bold; color: #f0ad4e;")
-        self.lbl_logged_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v_log.addWidget(self.lbl_logged_count)
-        v_log.addWidget(QLabel("Sessões Abertas (Ativas / 2º Plano)", alignment=Qt.AlignmentFlag.AlignCenter))
+        v_log.addWidget(_make_label("Sessões Abertas (Ativas / 2º Plano)", Qt.AlignmentFlag.AlignCenter))
 
         counters.addLayout(v_prof)
         counters.addLayout(v_log)
@@ -567,14 +622,16 @@ class DashboardView(BaseView):
 
         self.tbl_profiles = StandardTable(0, 3)
         self.tbl_profiles.setHorizontalHeaderLabels(["Usuário", "Último Acesso", "Status da Sessão"])
-        self.tbl_profiles.horizontalHeader().resizeSection(0, 175)
-        self.tbl_profiles.horizontalHeader().resizeSection(1, 130)
-        self.tbl_profiles.horizontalHeader().setSortIndicatorShown(False)
-        self.tbl_profiles.horizontalHeader().sectionClicked.connect(lambda col: _activate_header_click_sort(self.tbl_profiles, col))
+        header_p = self.tbl_profiles.horizontalHeader()
+        if header_p is not None:
+            header_p.resizeSection(0, 175)
+            header_p.resizeSection(1, 130)
+            header_p.setSortIndicatorShown(False)
+            header_p.sectionClicked.connect(lambda col: _activate_header_click_sort(self.tbl_profiles, col))
         self.tbl_profiles.setShowGrid(False)
         self.tbl_profiles.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tbl_profiles.customContextMenuRequested.connect(self._on_profiles_table_context_menu)
-        header_h = self.tbl_profiles.horizontalHeader().height()
+        header_h = header_p.height() if header_p is not None else 28
         row_h = 24
         self.tbl_profiles.setFixedHeight(header_h + (row_h * 5) + 6)
         p_layout.addWidget(self.tbl_profiles)
@@ -606,8 +663,8 @@ class DashboardView(BaseView):
         res_layout.setContentsMargins(15, 20, 15, 15)
 
         disk_header = QHBoxLayout()
-        self.lbl_storage_info = QLabel("Disco C:: Aguardando leitura...")
-        self.lbl_disk_smart = QLabel("S.M.A.R.T.: -")
+        self.lbl_storage_info = _make_label("Disco C:: Aguardando leitura...")
+        self.lbl_disk_smart = _make_label("S.M.A.R.T.: -")
         disk_header.addWidget(self.lbl_storage_info)
         disk_header.addStretch()
         disk_header.addWidget(self.lbl_disk_smart)
@@ -616,19 +673,19 @@ class DashboardView(BaseView):
         self.prog_storage.setValue(0)
         self.prog_storage.setStyleSheet(self._get_bar_style(0))
 
-        self.lbl_cpu_info = QLabel("CPU: Aguardando leitura...")
+        self.lbl_cpu_info = _make_label("CPU: Aguardando leitura...")
         self.prog_cpu = QProgressBar()
         self.prog_cpu.setValue(0)
         self.prog_cpu.setStyleSheet(self._get_bar_style(0))
 
-        self.lbl_temp_info = QLabel("Temperatura CPU: Aguardando leitura...")
+        self.lbl_temp_info = _make_label("Temperatura CPU: Aguardando leitura...")
         self.prog_temp = QProgressBar()
         self.prog_temp.setValue(0)
         self.prog_temp.setStyleSheet(self._get_bar_style(0, is_temp=True))
 
         ram_header = QHBoxLayout()
-        self.lbl_ram_info = QLabel("RAM: Aguardando leitura...")
-        self.lbl_ram_slots = QLabel("Slots: -")
+        self.lbl_ram_info = _make_label("RAM: Aguardando leitura...")
+        self.lbl_ram_slots = _make_label("Slots: -")
         self.lbl_ram_slots.setStyleSheet("color: #5bc0de; font-weight: bold;")
         ram_header.addWidget(self.lbl_ram_info)
         ram_header.addStretch()
@@ -670,7 +727,7 @@ class DashboardView(BaseView):
         lic_layout.setContentsMargins(12, 18, 12, 10)
         lic_layout.setSpacing(8)
 
-        self.lbl_activation = QLabel("Status: -")
+        self.lbl_activation = _make_label("Status: -")
         self.lbl_activation.setStyleSheet("font-weight: bold;")
         lic_layout.addWidget(self.lbl_activation)
 
@@ -697,7 +754,8 @@ class DashboardView(BaseView):
         scroll.setWidget(container)
         main_layout.addWidget(scroll)
 
-    def _get_bar_style(self, val, is_temp=False, disabled=False):
+    @staticmethod
+    def _get_bar_style(val, is_temp=False, disabled=False):
         if disabled:
             color = "#666666"
         elif is_temp:
@@ -714,7 +772,11 @@ class DashboardView(BaseView):
                 color = "#f0ad4e"
             else:
                 color = "#1e8a5e"
-        return f"QProgressBar {{ border: 1px solid #444; color: white; font-weight: bold; border-radius: 4px; text-align: center; height: 16px; }} QProgressBar::chunk {{ background-color: {color}; }}"
+        return (
+            f"QProgressBar {{ border: 1px solid #444; color: white; font-weight: bold; "
+            f"border-radius: 4px; text-align: center; height: 16px; }} "
+            f"QProgressBar::chunk {{ background-color: {color}; }}"
+        )
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -724,11 +786,11 @@ class DashboardView(BaseView):
         """Edita remotamente a Descrição do Computador (Local / Setor) no Windows."""
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo antes de editar a descrição.")
+            QMessageBox.warning(self, LBL_AVISO, "Informe o computador alvo antes de editar a descrição.")
             self.inp_target.setFocus()
             return
 
-        current_desc = "" if self._last_computer_desc in ("-", "Sem descrição") else self._last_computer_desc
+        current_desc = "" if self._last_computer_desc in ("-", LBL_SEM_DESCRICAO) else self._last_computer_desc
         new_desc, ok = QInputDialog.getText(
             self,
             f"Editar Descrição (Local / Setor) — {target}",
@@ -743,7 +805,7 @@ class DashboardView(BaseView):
         try:
             ps_script = load_ps_template("dashboard", "set_description", desc_b64=self._b64(new_desc))
         except PsTemplateError as e:
-            QMessageBox.critical(self, "Erro Interno", f"Template ausente:\n{e}")
+            QMessageBox.critical(self, LBL_ERRO_INTERNO, f"Template ausente:\n{e}")
             return
 
         self.btn_edit_desc.setEnabled(False)
@@ -758,10 +820,8 @@ class DashboardView(BaseView):
 
     def _on_desc_updated(self, target_pc, new_desc, json_data):
         self.btn_edit_desc.setEnabled(True)
-        self._last_computer_desc = new_desc or "Sem descrição"
-        self.lbl_desc.setText(
-            f"Descrição (Local): <span style='color: #5bc0de; font-weight: bold;'>{self._last_computer_desc}</span>"
-        )
+        self._last_computer_desc = new_desc or LBL_SEM_DESCRICAO
+        self.lbl_desc.setText(_format_colored_field("Descrição (Local)", self._last_computer_desc, "#5bc0de"))
         msg = json_data.get("Mensagem", "Descrição atualizada.") if isinstance(json_data, dict) else "Descrição atualizada."
         QMessageBox.information(self, "Descrição Atualizada", f"[{target_pc}] {msg}")
 
@@ -769,16 +829,22 @@ class DashboardView(BaseView):
         self.btn_edit_desc.setEnabled(True)
         QMessageBox.critical(self, "Erro ao Alterar Descrição", f"Não foi possível alterar a descrição em {target_pc}:\n\n{error_msg}")
 
+    def _get_selected_profile_row(self, table: StandardTable, row: int) -> tuple[str, dict, bool]:
+        item = table.item(row, 0)
+        p_data = item.data(Qt.ItemDataRole.UserRole) if item else {}
+        if not isinstance(p_data, dict):
+            p_data = {}
+        username = p_data.get("Name", "")
+        _, _, can_logoff = format_profile_session_status(p_data, self._last_logged_names)
+        return username, p_data, can_logoff
+
     def action_logoff_selected_table_user(self):
         """Faz logoff apenas do usuário selecionado na tabela do Dashboard."""
         row = self.tbl_profiles.currentRow()
         if row < 0:
-            QMessageBox.warning(self, "Aviso", "Selecione um usuário na tabela de sessões.")
+            QMessageBox.warning(self, LBL_AVISO, "Selecione um usuário na tabela de sessões.")
             return
-        item = self.tbl_profiles.item(row, 0)
-        p_data = item.data(Qt.ItemDataRole.UserRole) if item else {}
-        username = p_data.get("Name", "")
-        _, _, can_logoff = format_profile_session_status(p_data, getattr(self, "_last_logged_names", set()))
+        username, p_data, can_logoff = self._get_selected_profile_row(self.tbl_profiles, row)
         if not can_logoff:
             QMessageBox.information(
                 self, "Sessão Inativa",
@@ -791,21 +857,19 @@ class DashboardView(BaseView):
         item = self.tbl_profiles.itemAt(pos)
         if not item:
             return
-        row = item.row()
-        name_item = self.tbl_profiles.item(row, 0)
-        p_data = name_item.data(Qt.ItemDataRole.UserRole) if name_item else {}
-        username = p_data.get("Name", "")
-        _, _, can_logoff = format_profile_session_status(p_data, getattr(self, "_last_logged_names", set()))
+        username, p_data, can_logoff = self._get_selected_profile_row(self.tbl_profiles, item.row())
 
         menu = QMenu(self)
         act_copy = menu.addAction(f"📋 Copiar usuário '{username}'")
-        act_logoff = None
-        if can_logoff:
-            act_logoff = menu.addAction(f"🚪 Fazer Logoff apenas de '{username}'")
+        act_logoff = menu.addAction(f"🚪 Fazer Logoff apenas de '{username}'") if can_logoff else None
 
-        chosen = menu.exec(self.tbl_profiles.viewport().mapToGlobal(pos))
+        viewport = self.tbl_profiles.viewport()
+        global_pos = viewport.mapToGlobal(pos) if viewport is not None else pos
+        chosen = menu.exec(global_pos)
         if chosen == act_copy:
-            QApplication.clipboard().setText(username)
+            clipboard = QApplication.clipboard()
+            if clipboard is not None:
+                clipboard.setText(username)
         elif act_logoff and chosen == act_logoff:
             self.action_logoff_specific_user(username, p_data.get("SessionId"))
 
@@ -813,7 +877,7 @@ class DashboardView(BaseView):
         """Executa o logoff seletivo de um único usuário na máquina alvo."""
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, LBL_AVISO, MSG_INFORME_ALVO)
             return
 
         id_str = str(session_id) if session_id is not None else ""
@@ -835,7 +899,7 @@ class DashboardView(BaseView):
                 session_id_b64=self._b64(id_str)
             )
         except PsTemplateError as e:
-            QMessageBox.critical(self, "Erro Interno", f"Template ausente:\n{e}")
+            QMessageBox.critical(self, LBL_ERRO_INTERNO, f"Template ausente:\n{e}")
             return
 
         self.queue_manager.add_task(
@@ -852,11 +916,43 @@ class DashboardView(BaseView):
         QMessageBox.information(self, "Logoff Concluído", f"[{target_pc}] {msg}")
         self.fetch_telemetry()
 
+    def _resolve_glpi_oauth_for_repair(self, agent_key: str) -> dict | None:
+        if agent_key not in ("glpi", "all"):
+            return {}
+        glpi_oauth = CredentialStore.load_glpi_oauth()
+        if not glpi_oauth:
+            env_oauth = get_glpi_oauth()
+            if env_oauth["id"] and env_oauth["secret"]:
+                glpi_oauth = env_oauth
+        if not glpi_oauth or not glpi_oauth.get("id") or not glpi_oauth.get("secret"):
+            QMessageBox.warning(
+                self, "OAuth GLPI Ausente",
+                "Para reparar o GLPI, configure as credenciais via:\n\n"
+                "1. Variáveis de ambiente: SARCC_GLPI_OAUTH_ID e SARCC_GLPI_OAUTH_SECRET\n"
+                "2. Ou use o cofre DPAPI (menu lateral > Configurações)."
+            )
+            return None
+        return glpi_oauth
+
+    def _build_repair_script(self, agent_key: str) -> str | None:
+        glpi_oauth = self._resolve_glpi_oauth_for_repair(agent_key)
+        if glpi_oauth is None:
+            return None
+        try:
+            kwargs: dict[str, str] = {"agent_target": agent_key}
+            if glpi_oauth:
+                kwargs["glpi_oauth_id"] = glpi_oauth["id"]
+                kwargs["glpi_oauth_secret"] = glpi_oauth["secret"]
+            return load_ps_template("dashboard", "repair_agent", **kwargs)
+        except PsTemplateError as e:
+            QMessageBox.critical(self, LBL_ERRO_INTERNO, f"Template de reparo não encontrado:\n{e}")
+            return None
+
     def action_repair_agent(self):
         """Dispara o reparo ou instalação automatizada do(s) agente(s) selecionado(s)."""
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo antes de reparar um agente.")
+            QMessageBox.warning(self, LBL_AVISO, "Informe o computador alvo antes de reparar um agente.")
             self.inp_target.setFocus()
             return
 
@@ -878,33 +974,8 @@ class DashboardView(BaseView):
         if credentials is None:
             return
 
-        glpi_oauth = None
-        if agent_key in ("glpi", "all"):
-            glpi_oauth = CredentialStore.load_glpi_oauth()
-            if not glpi_oauth:
-                from core.config import get_glpi_oauth
-                env_oauth = get_glpi_oauth()
-                if env_oauth["id"] and env_oauth["secret"]:
-                    glpi_oauth = env_oauth
-
-            if not glpi_oauth or not glpi_oauth.get("id") or not glpi_oauth.get("secret"):
-                QMessageBox.warning(
-                    self, "OAuth GLPI Ausente",
-                    "Para reparar o GLPI, configure as credenciais via:\n\n"
-                    "1. Variáveis de ambiente: SARCC_GLPI_OAUTH_ID e SARCC_GLPI_OAUTH_SECRET\n"
-                    "2. Ou use o cofre DPAPI (menu lateral > Configurações)."
-                )
-                return
-
-        try:
-            kwargs = {"agent_target": agent_key}
-            if glpi_oauth:
-                kwargs["glpi_oauth_id"] = glpi_oauth["id"]
-                kwargs["glpi_oauth_secret"] = glpi_oauth["secret"]
-
-            ps_script = load_ps_template("dashboard", "repair_agent", **kwargs)
-        except PsTemplateError as e:
-            QMessageBox.critical(self, "Erro Interno", f"Template de reparo não encontrado:\n{e}")
+        ps_script = self._build_repair_script(agent_key)
+        if ps_script is None:
             return
 
         self.btn_repair_agent.setEnabled(False)
@@ -922,15 +993,49 @@ class DashboardView(BaseView):
 
     def _on_repair_finished(self, target_pc, status, json_data):
         self.btn_repair_agent.setEnabled(True)
-        self.btn_repair_agent.setText("🔧 Reparar/Instalar")
+        self.btn_repair_agent.setText(LBL_REPAIR_BTN)
         msg = json_data.get("Mensagem", "Operação concluída com sucesso.") if isinstance(json_data, dict) else "Concluído."
         QMessageBox.information(self, "Agente Reparado", f"[{target_pc}] {msg}")
         self.fetch_telemetry()
 
     def _on_repair_error(self, target_pc, error_msg):
         self.btn_repair_agent.setEnabled(True)
-        self.btn_repair_agent.setText("🔧 Reparar/Instalar")
+        self.btn_repair_agent.setText(LBL_REPAIR_BTN)
         QMessageBox.critical(self, "Falha no Reparo", f"Não foi possível reparar o agente em {target_pc}:\n\n{error_msg}")
+
+    def _install_from_share(self, net_keyword: str) -> bool:
+        share_dir = self.NETWORK_SOFTWARE_SHARE
+        if not os.path.exists(share_dir):
+            return False
+        for fname in os.listdir(share_dir):
+            low = fname.lower()
+            if net_keyword.lower() not in low or not low.endswith((".exe", ".msi")):
+                continue
+            installer_path = os.path.join(share_dir, fname)
+            cmd = (
+                ["msiexec.exe", "/i", installer_path, "/qn", "/norestart"]
+                if low.endswith(".msi")
+                else [installer_path, "/S", "/silent", "/quiet", "/norestart"]
+            )
+            subprocess.run(cmd, creationflags=subprocess.CREATE_NO_WINDOW)
+            return True
+        return False
+
+    @staticmethod
+    def _install_from_winget(winget_id: str) -> bool:
+        winget_exe = shutil.which("winget") or os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe")
+        if not winget_exe or not os.path.exists(winget_exe):
+            return False
+        res = subprocess.run(
+            [
+                winget_exe, "install", "--id", winget_id,
+                "--exact", "--silent",
+                "--accept-package-agreements", "--accept-source-agreements",
+                "--disable-interactivity", "--source", "winget"
+            ],
+            creationflags=subprocess.CREATE_NO_WINDOW
+        )
+        return res.returncode == 0
 
     def _install_missing_client_tool(self, tool_name: str, winget_id: str, net_keyword: str) -> bool:
         """Oferece auto-instalação local (via Rede SMB ou Winget) caso falte a ferramenta na máquina do técnico."""
@@ -946,79 +1051,48 @@ class DashboardView(BaseView):
 
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            if os.path.exists(self.NETWORK_SOFTWARE_SHARE):
-                for fname in os.listdir(self.NETWORK_SOFTWARE_SHARE):
-                    low = fname.lower()
-                    if net_keyword.lower() in low and low.endswith((".exe", ".msi")):
-                        installer_path = os.path.join(self.NETWORK_SOFTWARE_SHARE, fname)
-                        if low.endswith(".msi"):
-                            subprocess.run(
-                                ["msiexec.exe", "/i", installer_path, "/qn", "/norestart"],
-                                creationflags=subprocess.CREATE_NO_WINDOW
-                            )
-                        else:
-                            subprocess.run(
-                                [installer_path, "/S", "/silent", "/quiet", "/norestart"],
-                                creationflags=subprocess.CREATE_NO_WINDOW
-                            )
-                        return True
-
-            winget_exe = shutil.which("winget") or os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe")
-            if winget_exe and os.path.exists(winget_exe):
-                res = subprocess.run(
-                    [
-                        winget_exe, "install", "--id", winget_id,
-                        "--exact", "--silent",
-                        "--accept-package-agreements", "--accept-source-agreements",
-                        "--disable-interactivity", "--source", "winget"
-                    ],
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-                return res.returncode == 0
-
-            return False
+            return self._install_from_share(net_keyword) or self._install_from_winget(winget_id)
         except Exception:
             return False
         finally:
             QApplication.restoreOverrideCursor()
+
+    def _open_with_fallback_install(self, open_fn, destination: str, tool_name: str, winget_id: str, net_keyword: str) -> None:
+        try:
+            open_fn(destination)
+        except FileNotFoundError:
+            if not self._install_missing_client_tool(tool_name, winget_id, net_keyword):
+                raise
+            open_fn(destination)
+
+    def _launch_remote_tool(self, tool: str, target: str, conn: RemoteConnectionManager) -> None:
+        if tool == "RDP (Windows)":
+            _spawn_process("mstsc", [f"/v:{target}"])
+        elif tool == "VNC Viewer":
+            self._open_with_fallback_install(conn.abrir_acesso_remoto, target, "UltraVNC Viewer", "uvncbvba.UltraVNC", "vnc")
+        elif tool == "AnyDesk":
+            anydesk_target = self._last_anydesk_id if self._last_anydesk_id else target
+            self._open_with_fallback_install(conn.abrir_anydesk, anydesk_target, "AnyDesk", "AnyDeskSoftwareGmbH.AnyDesk", "anydesk")
+        elif tool == LBL_ASSISTENCIA_RAPIDA:
+            _spawn_process("msra.exe")
 
     def action_connect(self):
         target = self.inp_target.text().strip()
         tool = self.cmb_remote.currentText()
         executor = os.environ.get("USERNAME", "Desconhecido")
 
-        if tool != "Assistência Rápida" and not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo para conectar.")
+        if tool != LBL_ASSISTENCIA_RAPIDA and not target:
+            QMessageBox.warning(self, LBL_AVISO, "Informe o computador alvo para conectar.")
             self.inp_target.setFocus()
             return
 
         conn = RemoteConnectionManager()
+        target_log = target if target else "Sessão Local"
 
         try:
-            if tool == "RDP (Windows)":
-                subprocess.Popen(["mstsc", f"/v:{target}"])
-            elif tool == "VNC Viewer":
-                try:
-                    conn.abrir_acesso_remoto(target)
-                except FileNotFoundError:
-                    if self._install_missing_client_tool("UltraVNC Viewer", "uvncbvba.UltraVNC", "vnc"):
-                        conn.abrir_acesso_remoto(target)
-                    else:
-                        raise
-            elif tool == "AnyDesk":
-                anydesk_target = self._last_anydesk_id if self._last_anydesk_id else target
-                try:
-                    conn.abrir_anydesk(anydesk_target)
-                except FileNotFoundError:
-                    if self._install_missing_client_tool("AnyDesk", "AnyDeskSoftwareGmbH.AnyDesk", "anydesk"):
-                        conn.abrir_anydesk(anydesk_target)
-                    else:
-                        raise
-            elif tool == "Assistência Rápida":
-                subprocess.Popen("start quickassist", shell=True)
-
+            self._launch_remote_tool(tool, target, conn)
             self.exec_repo.record_execution(
-                target_pc=target if target else "Sessão Local",
+                target_pc=target_log,
                 script_name=f"Acesso Remoto ({tool})",
                 status="SUCESSO",
                 result_data="Conexão solicitada via interface gráfica.",
@@ -1027,7 +1101,7 @@ class DashboardView(BaseView):
             )
         except Exception as e:
             self.exec_repo.record_execution(
-                target_pc=target if target else "Sessão Local",
+                target_pc=target_log,
                 script_name=f"Acesso Remoto ({tool})",
                 status="ERRO",
                 result_data=str(e),
@@ -1041,82 +1115,92 @@ class DashboardView(BaseView):
             )
 
     def on_wol_success(self, target):
-        self.btn_wol.setText("📡 WoL")
+        self.btn_wol.setText(LBL_WOL_BTN)
         self.btn_wol.setEnabled(True)
         QMessageBox.information(self, "Máquina Online!", f"O computador {target} já está ligado e respondendo a PING na rede!\n\nVocê já pode iniciar o Acesso Remoto.")
 
     def on_wol_timeout(self, target):
-        self.btn_wol.setText("📡 WoL")
+        self.btn_wol.setText(LBL_WOL_BTN)
         self.btn_wol.setEnabled(True)
         QMessageBox.warning(self, "Tempo Esgotado", f"O pacote mágico foi enviado, mas o computador {target} não respondeu a ping após 5 minutos.\n\nVerifique se ele possui cabo de energia conectado ou se o WoL está habilitado na BIOS.")
 
-    def action_wol(self):
+    def _resolve_wol_mac(self, alvo_text: str) -> str:
         mac_text = self.lbl_mac.text().replace("MAC Address: ", "").replace("MAC: ", "").strip()
+        if mac_text and mac_text not in ("-", "N/A"):
+            return mac_text
+        if alvo_text.count(":") == 5 or alvo_text.count("-") == 5:
+            return alvo_text
+        entered, ok = QInputDialog.getText(
+            self, "Wake-on-LAN",
+            "A máquina está offline e sem telemetria.\n\nCole o MAC Address (Ex: 00:11:22:33:44:55):"
+        )
+        return entered if (ok and entered) else ""
+
+    def _send_magic_packet(self, mac_clean: str) -> None:
+        data = bytes.fromhex("FF" * 6 + mac_clean * 16)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.sendto(data, ("255.255.255.255", 9))
+            sock.sendto(data, ("255.255.255.255", 7))
+        finally:
+            sock.close()
+
+    def _start_wol_ping_tracker(self, alvo_text: str, mac_text: str) -> None:
+        if alvo_text and (alvo_text.count(".") == 3 or not alvo_text.count(":")):
+            self.btn_wol.setText("⏳...")
+            self.btn_wol.setEnabled(False)
+            self.ping_worker = PingTrackerWorker(alvo_text)
+            self.ping_worker.success.connect(self.on_wol_success)
+            self.ping_worker.timeout.connect(self.on_wol_timeout)
+            self.ping_worker.start()
+            QMessageBox.information(
+                self,
+                "Wake-on-LAN Disparado",
+                "O Pacote Mágico foi enviado.\n\nO SARCC continuará testando a conectividade em segundo plano e te avisará assim que a máquina ligar."
+            )
+            return
+        QMessageBox.information(self, "Wake-on-LAN Disparado", f"O Pacote Mágico foi enviado com sucesso para o MAC:\n{mac_text}")
+
+    def action_wol(self):
         alvo_text = self.inp_target.text().strip()
         executor = os.environ.get("USERNAME", "Desconhecido")
+        mac_text = self._resolve_wol_mac(alvo_text)
+        if not mac_text:
+            return
 
-        if not mac_text or mac_text == "-" or mac_text == "N/A":
-            if alvo_text.count(":") == 5 or alvo_text.count("-") == 5:
-                mac_text = alvo_text
-            else:
-                mac_text, ok = QInputDialog.getText(
-                    self, "Wake-on-LAN",
-                    "A máquina está offline e sem telemetria.\n\nCole o MAC Address (Ex: 00:11:22:33:44:55):"
-                )
-                if not ok or not mac_text:
-                    return
-
-        mac_clean = mac_text.replace(':', '').replace('-', '').replace('.', '').upper()
-
+        mac_clean = mac_text.replace(":", "").replace("-", "").replace(".", "").upper()
         if len(mac_clean) != 12:
             QMessageBox.warning(self, "Erro", f"O formato do MAC Address fornecido parece inválido: {mac_text}")
             return
 
+        target_log = alvo_text if alvo_text else mac_clean
         try:
-            data = bytes.fromhex('FF' * 6 + mac_clean * 16)
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            sock.sendto(data, ('255.255.255.255', 9))
-            sock.sendto(data, ('255.255.255.255', 7))
-            sock.close()
-
-            target_log = alvo_text if alvo_text else mac_clean
+            self._send_magic_packet(mac_clean)
             self.exec_repo.record_execution(
                 target_pc=target_log,
                 script_name="Wake-on-LAN",
                 status="SUCESSO",
                 result_data=f"Pacote Mágico disparado na rede para o MAC {mac_clean}",
                 technician=executor,
-                module="[Dashboard] Energia"
+                module=MOD_ENERGIA
             )
-
-            if alvo_text and (alvo_text.count(".") == 3 or not alvo_text.count(":")):
-                self.btn_wol.setText("⏳...")
-                self.btn_wol.setEnabled(False)
-                self.ping_worker = PingTrackerWorker(alvo_text)
-                self.ping_worker.success.connect(self.on_wol_success)
-                self.ping_worker.timeout.connect(self.on_wol_timeout)
-                self.ping_worker.start()
-                QMessageBox.information(self, "Wake-on-LAN Disparado", "O Pacote Mágico foi enviado.\n\nO SARCC continuará testando a conectividade em segundo plano e te avisará assim que a máquina ligar.")
-            else:
-                QMessageBox.information(self, "Wake-on-LAN Disparado", f"O Pacote Mágico foi enviado com sucesso para o MAC:\n{mac_text}")
-
+            self._start_wol_ping_tracker(alvo_text, mac_text)
         except Exception as e:
-            target_log = alvo_text if alvo_text else mac_clean
             self.exec_repo.record_execution(
                 target_pc=target_log,
                 script_name="Wake-on-LAN",
                 status="ERRO",
                 result_data=str(e),
                 technician=executor,
-                module="[Dashboard] Energia"
+                module=MOD_ENERGIA
             )
             QMessageBox.critical(self, "Erro Crítico", f"Falha ao enviar o pacote Wake-on-LAN:\n{e}")
 
     def action_power(self, action_type):
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, LBL_AVISO, MSG_INFORME_ALVO)
             self.inp_target.setFocus()
             return
 
@@ -1128,8 +1212,8 @@ class DashboardView(BaseView):
         nome_acao, template_name = acoes[action_type]
 
         reply = QMessageBox.question(
-            self, 'Confirmação Crítica',
-            f'ATENÇÃO: Você está prestes a {nome_acao} o computador {target}.\n\nDeseja realmente prosseguir com esta ação disruptiva?',
+            self, "Confirmação Crítica",
+            f"ATENÇÃO: Você está prestes a {nome_acao} o computador {target}.\n\nDeseja realmente prosseguir com esta ação disruptiva?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
 
@@ -1139,14 +1223,14 @@ class DashboardView(BaseView):
         try:
             ps_script = load_ps_template("dashboard", template_name)
         except PsTemplateError as e:
-            QMessageBox.critical(self, "Erro interno", f"Template ausente: {e}")
+            QMessageBox.critical(self, LBL_ERRO_INTERNO, f"Template ausente: {e}")
             return
 
         self.queue_manager.add_task(
             target_pc=target,
             script_name=f"Power: {nome_acao}",
             script_content=ps_script,
-            module_name="[Dashboard] Energia",
+            module_name=MOD_ENERGIA,
             on_start=lambda t: None,
             on_finish=lambda t, s, d: None,
             on_error=lambda t, e: QMessageBox.critical(self, "Falha de Conexão", f"Não foi possível enviar o comando para {t}:\n{e}")
@@ -1154,18 +1238,18 @@ class DashboardView(BaseView):
         QMessageBox.information(self, "Comando Despachado", f"O comando de {nome_acao} foi enfileirado para envio a {target}.\n\nVocê pode conferir o resultado final na aba Histórico de Logs.")
 
     def fetch_telemetry(self):
-        if getattr(self, 'is_fetching', False):
-            if hasattr(self, 'worker') and self.worker.isRunning():
+        if getattr(self, "is_fetching", False):
+            if hasattr(self, "worker") and self.worker.isRunning():
                 self.worker.is_cancelled = True
 
             self._reset_fetch_button()
-            agora = datetime.now().strftime('%H:%M:%S')
+            agora = datetime.now().strftime("%H:%M:%S")
             self.lbl_last_sync.setText(f" Última atualização: Cancelado pelo usuário às {agora}")
             return
 
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, LBL_AVISO, MSG_INFORME_ALVO)
             self.inp_target.setFocus()
             return
 
@@ -1173,7 +1257,7 @@ class DashboardView(BaseView):
         self.btn_fetch.setText("⛔ Cancelar Coleta")
         self.btn_fetch.setStyleSheet("background-color: #d9534f; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
 
-        agora = datetime.now().strftime('%H:%M:%S')
+        agora = datetime.now().strftime("%H:%M:%S")
         self.lbl_last_sync.setText(f" Iniciado às: {agora}...")
 
         self.worker = TelemetryWorker(target)
@@ -1186,14 +1270,7 @@ class DashboardView(BaseView):
         self.btn_fetch.setText("🔄 Carregar Telemetria")
         self.btn_fetch.setStyleSheet("background-color: #2a7de1; color: white; padding: 0 15px; font-weight: bold; border-radius: 4px;")
 
-    def update_telemetry_ui(self, data):
-        if hasattr(self, "worker") and getattr(self.worker, 'is_cancelled', False):
-            return
-
-        self._reset_fetch_button()
-        agora = datetime.now().strftime('%H:%M:%S')
-        self.lbl_last_sync.setText(f" Última atualização: {agora}")
-
+    def _update_disk_and_cpu_bars(self, data: dict) -> None:
         pct = data.get("DiskPct", 0)
         free = data.get("DiskFree", 0)
         total = data.get("DiskTotal", 0)
@@ -1206,46 +1283,45 @@ class DashboardView(BaseView):
         self.lbl_storage_info.setText(f"Disco C:: Usado {pct}% ({free} GB livres de {total} GB)")
         self.lbl_disk_smart.setText(format_smart_badge(disk_type, disk_smart))
 
-        cpuModel = data.get("CPUModel", "N/A")
-        cpuUsage = data.get("CPUUsage", 0)
-        self.prog_cpu.setValue(int(cpuUsage))
-        self.prog_cpu.setStyleSheet(self._get_bar_style(cpuUsage))
+        cpu_model = data.get("CPUModel", "N/A")
+        cpu_usage = data.get("CPUUsage", 0)
+        self.prog_cpu.setValue(int(cpu_usage))
+        self.prog_cpu.setStyleSheet(self._get_bar_style(cpu_usage))
         self.prog_cpu.setFormat("%p%")
-        self.lbl_cpu_info.setText(f"CPU: {cpuModel}")
+        self.lbl_cpu_info.setText(f"CPU: {cpu_model}")
 
-        tempVal = data.get("CPUTemp", "N/A")
-        if tempVal != "N/A":
-            tempVal = str(tempVal).replace(",", ".")
+    def _update_temp_and_ram_bars(self, data: dict) -> None:
+        temp_val = data.get("CPUTemp", "N/A")
+        if temp_val != "N/A":
+            temp_val = str(temp_val).replace(",", ".")
 
-        if tempVal == "N/A" or float(tempVal) <= 0:
+        if temp_val == "N/A" or float(temp_val) <= 0:
             self.prog_temp.setValue(0)
             self.prog_temp.setStyleSheet(self._get_bar_style(0, disabled=True))
             self.prog_temp.setFormat("N/A")
             self.lbl_temp_info.setText("Temperatura CPU: Sensor não suportado")
         else:
-            t = float(tempVal)
-            self.prog_temp.setValue(int(t))
-            self.prog_temp.setStyleSheet(self._get_bar_style(t, is_temp=True))
+            t_val = float(temp_val)
+            self.prog_temp.setValue(int(t_val))
+            self.prog_temp.setStyleSheet(self._get_bar_style(t_val, is_temp=True))
             self.prog_temp.setFormat("%v°C")
             self.lbl_temp_info.setText("Temperatura CPU:")
 
-        totalRam = data.get("TotalRAM", 0)
-        usedRam = data.get("UsedRAM", 0)
-        ramPct = data.get("RAMPct", 0)
-        ramSlots = data.get("RAMSlots", "N/A")
-        self.prog_ram.setValue(int(ramPct))
-        self.prog_ram.setStyleSheet(self._get_bar_style(ramPct))
+        total_ram = data.get("TotalRAM", 0)
+        used_ram = data.get("UsedRAM", 0)
+        ram_pct = data.get("RAMPct", 0)
+        ram_slots = data.get("RAMSlots", "N/A")
+        self.prog_ram.setValue(int(ram_pct))
+        self.prog_ram.setStyleSheet(self._get_bar_style(ram_pct))
         self.prog_ram.setFormat("%p%")
-        self.lbl_ram_info.setText(f"RAM: Usando {usedRam} GB de {totalRam} GB")
-        self.lbl_ram_slots.setText(f"Topologia: {ramSlots}")
+        self.lbl_ram_info.setText(f"RAM: Usando {used_ram} GB de {total_ram} GB")
+        self.lbl_ram_slots.setText(f"Topologia: {ram_slots}")
 
-        profiles_list = data.get("ProfilesList", [])
-        if not isinstance(profiles_list, list):
-            profiles_list = [profiles_list] if profiles_list else []
-        logged_names = set(data.get("LoggedNames", []) or [])
-        self._last_profiles_list = profiles_list
-        self._last_logged_names = logged_names
+    def _update_resource_bars(self, data: dict) -> None:
+        self._update_disk_and_cpu_bars(data)
+        self._update_temp_and_ram_bars(data)
 
+    def _render_profile_counters(self, data: dict, profiles_list: list, logged_names: set) -> None:
         total_prof_count = len(profiles_list)
         temp_prof_count = data.get("TempProfilesCount")
         if temp_prof_count is None:
@@ -1263,16 +1339,31 @@ class DashboardView(BaseView):
         if active_cnt is not None and disc_cnt is not None and disc_cnt > 0:
             self.lbl_logged_count.setText(f"{len(logged_names)} ({active_cnt} Ativo / {disc_cnt} Desc.)")
             self.lbl_logged_count.setStyleSheet("font-size: 18px; font-weight: bold; color: #f0ad4e;")
-        else:
-            self.lbl_logged_count.setText(str(len(logged_names)))
-            self.lbl_logged_count.setStyleSheet("font-size: 22px; font-weight: bold; color: #4CAF50;")
+            return
+        self.lbl_logged_count.setText(str(len(logged_names)))
+        self.lbl_logged_count.setStyleSheet("font-size: 22px; font-weight: bold; color: #4CAF50;")
 
+    def _update_profiles_section(self, data: dict) -> None:
+        raw_profiles = data.get("ProfilesList", [])
+        if isinstance(raw_profiles, list):
+            profiles_list = raw_profiles
+        elif raw_profiles:
+            profiles_list = [raw_profiles]
+        else:
+            profiles_list = []
+
+        logged_names = set(data.get("LoggedNames", []) or [])
+        self._last_profiles_list = profiles_list
+        self._last_logged_names = logged_names
+
+        self._render_profile_counters(data, profiles_list, logged_names)
         self._populate_profiles_table(profiles_list, logged_names)
 
+    def _update_system_info(self, data: dict) -> None:
         self.lbl_hostname.setText(f"Hostname: <b>{data.get('HostName', 'N/A')}</b>")
-        desc = data.get("ComputerDesc", "Sem descrição")
+        desc = data.get("ComputerDesc", LBL_SEM_DESCRICAO)
         self._last_computer_desc = desc
-        self.lbl_desc.setText(f"Descrição (Local): <span style='color: #5bc0de; font-weight: bold;'>{desc}</span>")
+        self.lbl_desc.setText(_format_colored_field("Descrição (Local)", desc, "#5bc0de"))
         self.lbl_hw_model.setText(f"Equipamento: <b>{data.get('HardwareModel', 'N/A')}</b>")
         self.lbl_serial.setText(f"Serial / BIOS: <b>{data.get('SerialNumber', 'N/A')}</b>")
         self.lbl_os.setText(f"SO: {data.get('OSVersion', 'N/A')}")
@@ -1280,98 +1371,85 @@ class DashboardView(BaseView):
         self.lbl_ip.setText(f"IP: {data.get('IP', 'N/A')}")
         self.lbl_mac.setText(f"MAC: {data.get('MAC', 'N/A')}")
 
-        av = data.get('AVProduct', 'N/A')
-        self.lbl_av.setText(f"Antivírus: <span style='color: #4CAF50; font-weight: bold;'>{av}</span>")
+        av = data.get("AVProduct", "N/A")
+        self.lbl_av.setText(_format_colored_field("Antivírus", av, "#4CAF50"))
 
-        activation = data.get('Activation', 'N/A')
-        if "Ativado" in activation:
-            self.lbl_activation.setText(f"Status Atual: <span style='color: #4CAF50;'>{activation}</span>")
-        else:
-            self.lbl_activation.setText(f"Status Atual: <span style='color: #f44336;'>{activation}</span>")
+        activation = data.get("Activation", "N/A")
+        act_color = "#4CAF50" if "Ativado" in activation else "#f44336"
+        self.lbl_activation.setText(f"Status Atual: <span style='color: {act_color};'>{activation}</span>")
 
-        rdp = data.get('RDP', 'N/A')
-        if rdp == "Ativado":
-            self.lbl_rdp.setText(f"RDP: <span style='color: #4CAF50; font-weight: bold;'>{rdp}</span>")
-        else:
-            self.lbl_rdp.setText(f"RDP: <span style='color: #f44336; font-weight: bold;'>{rdp}</span>")
+    def _update_services_status(self, data: dict) -> None:
+        rdp = data.get("RDP", "N/A")
+        self.lbl_rdp.setText(_format_colored_field("RDP", rdp, "#4CAF50" if rdp == "Ativado" else "#f44336"))
+        self.lbl_vnc.setText(_format_service_html("VNC", data.get("VNC", "N/A")))
 
-        vnc = data.get('VNC', 'N/A')
-        if "Ativo" in vnc:
-            self.lbl_vnc.setText(f"VNC: <span style='color: #4CAF50; font-weight: bold;'>{vnc}</span>")
-        elif "Parado" in vnc:
-            self.lbl_vnc.setText(f"VNC: <span style='color: #f44336; font-weight: bold;'>{vnc}</span>")
-        else:
-            self.lbl_vnc.setText(f"VNC: <span style='color: #888888; font-weight: bold;'>{vnc}</span>")
-
-        anydesk = str(data.get('AnyDesk', 'N/A'))
+        anydesk = str(data.get("AnyDesk", "N/A"))
         anydesk_digits = anydesk.replace(" ", "").strip()
         self._last_anydesk_id = anydesk_digits if anydesk_digits.isdigit() else ""
+        self.lbl_anydesk.setText(_format_colored_field("AnyDesk ID", anydesk, "#4CAF50" if anydesk != "Não Instalado" else "#888888"))
 
-        if anydesk != "Não Instalado":
-            self.lbl_anydesk.setText(f"AnyDesk ID: <span style='color: #4CAF50; font-weight: bold;'>{anydesk}</span>")
-        else:
-            self.lbl_anydesk.setText(f"AnyDesk ID: <span style='color: #888888; font-weight: bold;'>{anydesk}</span>")
+        wol = data.get("WOL", "N/A")
+        self.lbl_wol.setText(_format_colored_field("WoL (OS)", wol, "#4CAF50" if "Ativado" in wol else "#f44336"))
 
-        wol = data.get('WOL', 'N/A')
-        if "Ativado" in wol:
-            self.lbl_wol.setText(f"WoL (OS): <span style='color: #4CAF50; font-weight: bold;'>{wol}</span>")
-        else:
-            self.lbl_wol.setText(f"WoL (OS): <span style='color: #f44336; font-weight: bold;'>{wol}</span>")
+        self.lbl_zabbix.setText(_format_service_html("Zabbix", data.get("Zabbix", "N/A")))
+        self.lbl_glpi.setText(_format_service_html("GLPI", data.get("GLPI", "N/A")))
 
-        zabbix = data.get('Zabbix', 'N/A')
-        if "Ativo" in zabbix:
-            self.lbl_zabbix.setText(f"Zabbix: <span style='color: #4CAF50; font-weight: bold;'>{zabbix}</span>")
-        elif "Parado" in zabbix:
-            self.lbl_zabbix.setText(f"Zabbix: <span style='color: #f44336; font-weight: bold;'>{zabbix}</span>")
-        else:
-            self.lbl_zabbix.setText(f"Zabbix: <span style='color: #888888; font-weight: bold;'>{zabbix}</span>")
+        dinfo = data.get("DesktopInfo", "N/A")
+        self.lbl_desktopinfo.setText(_format_colored_field("Desktop Info", dinfo, "#4CAF50" if "Ativo" in dinfo else "#888888"))
 
-        glpi = data.get('GLPI', 'N/A')
-        if "Ativo" in glpi:
-            self.lbl_glpi.setText(f"GLPI: <span style='color: #4CAF50; font-weight: bold;'>{glpi}</span>")
-        elif "Parado" in glpi:
-            self.lbl_glpi.setText(f"GLPI: <span style='color: #f44336; font-weight: bold;'>{glpi}</span>")
-        else:
-            self.lbl_glpi.setText(f"GLPI: <span style='color: #888888; font-weight: bold;'>{glpi}</span>")
+        wg = data.get("Winget", "N/A")
+        wg_ok = "Instalado" in wg and "Não" not in wg
+        self.lbl_winget.setText(_format_colored_field("Winget", wg, "#4CAF50" if wg_ok else "#f44336"))
+        self.lbl_reboot.setText(_format_reboot_html(str(data.get("RebootPending", "N/A"))))
 
-        dinfo = data.get('DesktopInfo', 'N/A')
-        if "Ativo" in dinfo:
-            self.lbl_desktopinfo.setText(f"Desktop Info: <span style='color: #4CAF50; font-weight: bold;'>{dinfo}</span>")
-        else:
-            self.lbl_desktopinfo.setText(f"Desktop Info: <span style='color: #888888; font-weight: bold;'>{dinfo}</span>")
+    def _update_inventory_and_services(self, data: dict) -> None:
+        self._update_system_info(data)
+        self._update_services_status(data)
 
-        wg = data.get('Winget', 'N/A')
-        if "Instalado" in wg and "Não" not in wg:
-            self.lbl_winget.setText(f"Winget: <span style='color: #4CAF50; font-weight: bold;'>{wg}</span>")
-        else:
-            self.lbl_winget.setText(f"Winget: <span style='color: #f44336; font-weight: bold;'>{wg}</span>")
-
-        reboot = data.get('RebootPending', 'N/A')
-        if "Pendente" in reboot:
-            self.lbl_reboot.setText(
-                f"Reboot: <span style='color: #f0ad4e; font-weight: bold;'>⚠️ {reboot}</span>"
-            )
-        elif reboot == "OK":
-            self.lbl_reboot.setText(
-                f"Reboot: <span style='color: #4CAF50; font-weight: bold;'>{reboot}</span>"
-            )
-        else:
-            self.lbl_reboot.setText(
-                f"Reboot: <span style='color: #888888; font-weight: bold;'>{reboot}</span>"
-            )
-
-    def show_telemetry_error(self, err):
-        if hasattr(self, "worker") and getattr(self.worker, 'is_cancelled', False):
+    def update_telemetry_ui(self, data):
+        if hasattr(self, "worker") and getattr(self.worker, "is_cancelled", False):
             return
 
         self._reset_fetch_button()
-        agora = datetime.now().strftime('%H:%M:%S')
+        agora = datetime.now().strftime("%H:%M:%S")
+        self.lbl_last_sync.setText(f" Última atualização: {agora}")
+
+        self._update_resource_bars(data)
+        self._update_profiles_section(data)
+        self._update_inventory_and_services(data)
+
+    def show_telemetry_error(self, err):
+        if hasattr(self, "worker") and getattr(self.worker, "is_cancelled", False):
+            return
+
+        self._reset_fetch_button()
+        agora = datetime.now().strftime("%H:%M:%S")
         self.lbl_last_sync.setText(f" Última atualização: Falha às {agora}")
         QMessageBox.warning(self, "Aviso Operacional", f"{err}")
 
+    def _append_profile_row(self, profile_dict: dict, logged_names: set) -> None:
+        row = self.tbl_profiles.rowCount()
+        self.tbl_profiles.insertRow(row)
+
+        name = profile_dict.get("Name", "?")
+        name_item = QTableWidgetItem(name)
+        name_item.setData(Qt.ItemDataRole.UserRole, profile_dict)
+        self.tbl_profiles.setItem(row, 0, name_item)
+
+        last_use_item = QTableWidgetItem(_format_last_use(profile_dict.get("LastUse", "N/A")))
+        self.tbl_profiles.setItem(row, 1, last_use_item)
+
+        status_text, color, _ = format_profile_session_status(profile_dict, logged_names)
+        status_item = QTableWidgetItem(status_text)
+        if color is not None:
+            status_item.setForeground(color)
+        self.tbl_profiles.setItem(row, 2, status_item)
+
     def _populate_profiles_table(self, profiles: list, logged_names: set):
         self.tbl_profiles.setSortingEnabled(False)
-        self.tbl_profiles.horizontalHeader().setSortIndicatorShown(False)
+        header = self.tbl_profiles.horizontalHeader()
+        if header is not None:
+            header.setSortIndicatorShown(False)
         self.tbl_profiles.setRowCount(0)
 
         if not profiles:
@@ -1379,38 +1457,17 @@ class DashboardView(BaseView):
             return
 
         profiles_sorted = _sort_profiles(profiles, logged_names)
-
         for p in profiles_sorted[:5]:
-            row = self.tbl_profiles.rowCount()
-            self.tbl_profiles.insertRow(row)
-
-            name = p.get("Name", "?")
-            name_item = QTableWidgetItem(name)
-            name_item.setData(Qt.ItemDataRole.UserRole, p)
-            self.tbl_profiles.setItem(row, 0, name_item)
-
-            last_use_item = QTableWidgetItem(_format_last_use(p.get("LastUse", "N/A")))
-            self.tbl_profiles.setItem(row, 1, last_use_item)
-
-            status_text, color, _ = format_profile_session_status(p, logged_names)
-            status_item = QTableWidgetItem(status_text)
-            if color is not None:
-                status_item.setForeground(color)
-            self.tbl_profiles.setItem(row, 2, status_item)
+            self._append_profile_row(p, logged_names)
 
         total = len(profiles)
-        if total > 5:
-            self.btn_view_all_profiles.setText(f"Ver todos ({total}) →")
-            self.btn_view_all_profiles.setVisible(True)
-        else:
-            self.btn_view_all_profiles.setVisible(False)
+        self.btn_view_all_profiles.setText(f"Ver todos ({total}) →")
+        self.btn_view_all_profiles.setVisible(total > 5)
 
     def _open_profiles_dialog(self):
-        profiles = getattr(self, "_last_profiles_list", [])
-        logged_names = getattr(self, "_last_logged_names", set())
         target = self.inp_target.text().strip() or "N/A"
         dlg = ProfilesDialog(
-            profiles, logged_names, target,
+            self._last_profiles_list, self._last_logged_names, target,
             on_logoff_callback=self.action_logoff_specific_user,
             parent=self
         )
@@ -1419,7 +1476,7 @@ class DashboardView(BaseView):
     def change_windows_key(self):
         target = self.inp_target.text().strip()
         if not target:
-            QMessageBox.warning(self, "Aviso", "Informe o computador alvo.")
+            QMessageBox.warning(self, LBL_AVISO, MSG_INFORME_ALVO)
             self.inp_target.setFocus()
             return
 
@@ -1428,7 +1485,7 @@ class DashboardView(BaseView):
 
         reply = QMessageBox.question(
             self,
-            'Confirmar Mudança de Edição',
+            "Confirmar Mudança de Edição",
             f"Alterar a EDIÇÃO do Windows em {target}?\n\n"
             f"Nova edição: {version_name}\n"
             f"Chave GVLK:  {gblk_key}\n\n"
@@ -1447,7 +1504,7 @@ class DashboardView(BaseView):
                 version_name=version_name,
             )
         except PsTemplateError as e:
-            QMessageBox.critical(self, "Erro interno", f"Template ausente: {e}")
+            QMessageBox.critical(self, LBL_ERRO_INTERNO, f"Template ausente: {e}")
             return
 
         self.queue_manager.add_task(

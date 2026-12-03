@@ -78,7 +78,6 @@ def test_sys_manager_worker_preserves_direct_action_json(mocker):
     assert len(data_list) == 1
     assert data_list[0]["Mensagem"] == "Processo notepad (123) encerrado."
 
-
 def test_system_manager_populates_printers_table():
     """Verifica se a aba Impressoras & Spooler preenche a tabela corretamente."""
     fake_repo = MagicMock()
@@ -87,7 +86,7 @@ def test_system_manager_populates_printers_table():
     sample_printers = [
         {
             "Name": "HP LaserJet UTI 01",
-            "PortName": "10.8.128.210",
+            "PortName": "192.168.1.18",
             "DriverName": "HP Universal Printing PCL 6",
             "JobCount": 3,
             "Status": "Normal"
@@ -103,12 +102,19 @@ def test_system_manager_populates_printers_table():
     view.on_worker_finished(sample_printers, "get_printers")
 
     assert view.tbl_printers.rowCount() == 2
-    assert view.tbl_printers.item(0, 0).text() == "HP LaserJet UTI 01"
-    assert view.tbl_printers.item(0, 1).text() == "10.8.128.210"
-    assert view.tbl_printers.item(0, 4).text() == "Pronta (Online)"
-    assert view.tbl_printers.item(1, 4).text() == "Offline"
+    p0_name = view.tbl_printers.item(0, 0)
+    p0_port = view.tbl_printers.item(0, 1)
+    p0_status = view.tbl_printers.item(0, 4)
+    p1_status = view.tbl_printers.item(1, 4)
+    assert p0_name is not None
+    assert p0_name.text() == "HP LaserJet UTI 01"
+    assert p0_port is not None
+    assert p0_port.text() == "192.168.1.18"
+    assert p0_status is not None
+    assert p0_status.text() == "Pronta (Online)"
+    assert p1_status is not None
+    assert p1_status.text() == "Offline"
     view.close()
-
 
 def test_build_warranty_report_text_includes_hardware_and_events():
     """Garante que o laudo de garantia consolida hardware, serial/BIOS, S.M.A.R.T. e eventos."""

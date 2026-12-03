@@ -48,9 +48,8 @@ def main():
     app = QApplication(sys.argv)
 
     icon_path = resource_path("logo.ico")
-    icon_obj = None
+    icon_obj = QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
     if os.path.exists(icon_path):
-        icon_obj = QIcon(icon_path)
         app.setWindowIcon(icon_obj)
         log.info(f"Ícone carregado: {icon_path}")
     else:
@@ -61,6 +60,8 @@ def main():
     log.info("=" * 60)
 
     app.setStyleSheet(qdarktheme.load_stylesheet("dark"))
+
+    window = MainWindow()
 
     # --- NOVO: Criação do System Tray Icon Global ---
     tray_icon = QSystemTrayIcon(icon_obj, app)
@@ -75,9 +76,8 @@ def main():
     tray_icon.messageClicked.connect(on_tray_message_clicked)
     tray_icon.show()
 
-    window = MainWindow()
     # Passa a referência do tray_icon para a janela principal
-    window.tray_icon = tray_icon
+    window.tray_icon = tray_icon  # type: ignore[attr-defined]
     window.show()
 
     exit_code = app.exec()

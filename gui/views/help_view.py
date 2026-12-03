@@ -2,7 +2,7 @@ import os
 import re
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QPalette, QTextCharFormat, QTextCursor
+from PyQt6.QtGui import QColor, QPalette, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (
     QApplication,
     QGroupBox,
@@ -190,9 +190,40 @@ class HelpView(BaseView):
         self.reload_changelog()
         return container
 
+    def _get_changelog_theme_colors(self, is_dark: bool) -> dict[str, str]:
+        accent = "#4a90e2"
+        parent_widget = self.txt_changelog.parent()
+        if isinstance(parent_widget, QWidget):
+            body_bg = parent_widget.palette().color(QPalette.ColorRole.Window).name()
+        else:
+            body_bg = "#1e1e1e" if is_dark else "#ffffff"
+
+        if is_dark:
+            return {
+                "body_bg": body_bg,
+                "text_color": "#e0e0e0",
+                "heading_color": accent,
+                "link_color": accent,
+                "code_bg": "#2a2a2a",
+                "code_color": "#f1fa8c",
+                "hr_color": "#444444",
+            }
+        return {
+            "body_bg": body_bg,
+            "text_color": "#202124",
+            "heading_color": accent,
+            "link_color": accent,
+            "code_bg": "#f0f2f5",
+            "code_color": "#c7254e",
+            "hr_color": "#d1d5db",
+        }
+
     def reload_changelog(self):
         """Lê o CHANGELOG.md, renderiza em Markdown e aplica cores conforme o tema atual."""
         path = resource_path("CHANGELOG.md")
+        doc: QTextDocument | None = self.txt_changelog.document()
+        viewport: QWidget | None = self.txt_changelog.viewport()
+
         if not os.path.exists(path):
             self.txt_changelog.setPlainText(
                 f"⚠️ Arquivo CHANGELOG.md não encontrado em:\n{path}"
@@ -202,62 +233,42 @@ class HelpView(BaseView):
 
         try:
             conteudo = read_text_file_safe(path)
-
             is_dark = getattr(self.main_window, "is_dark_theme", True)
-            ACCENT = "#4a90e2"
+            c = self._get_changelog_theme_colors(is_dark)
 
-            parent_widget = self.txt_changelog.parent()
-            if parent_widget is not None:
-                body_bg = parent_widget.palette().color(QPalette.ColorRole.Window).name()
-            else:
-                body_bg = "#1e1e1e" if is_dark else "#ffffff"
-
-            if is_dark:
-                text_color = "#e0e0e0"
-                heading_color = ACCENT
-                link_color = ACCENT
-                code_bg = "#2a2a2a"
-                code_color = "#f1fa8c"
-                hr_color = "#444444"
-            else:
-                text_color = "#202124"
-                heading_color = ACCENT
-                link_color = ACCENT
-                code_bg = "#f0f2f5"
-                code_color = "#c7254e"
-                hr_color = "#d1d5db"
-
-            self.txt_changelog.document().setDefaultStyleSheet(f"""
-                body {{ background-color: {body_bg}; color: {text_color}; font-size: 15px; }}
-                p, li {{ color: {text_color}; }}
-                h1, h2, h3, h4 {{ color: {heading_color}; font-weight: bold; }}
-                h1 {{ border-bottom: 1px solid {hr_color}; padding-bottom: 4px; font-size: 24px; }}
-                h2 {{ font-size: 20px; }}
-                h3 {{ font-size: 17px; }}
-                code {{ background-color: {code_bg}; color: {code_color};
-                        padding: 1px 5px; border-radius: 3px;
-                        font-family: Consolas, monospace; }}
-                pre {{ background-color: {code_bg}; color: {code_color};
-                       padding: 8px; border-radius: 4px; }}
-                hr {{ border: none; border-top: 1px solid {hr_color}; }}
-                blockquote {{ color: #888; border-left: 3px solid {hr_color};
-                              padding-left: 10px; margin-left: 0; }}
-            """)
+            if doc is not None:
+                doc.setDefaultStyleSheet(f"""
+                    body {{ background-color: {c['body_bg']}; color: {c['text_color']}; font-size: 15px; }}
+                    p, li {{ color: {c['text_color']}; }}
+                    h1, h2, h3, h4 {{ color: {c['heading_color']}; font-weight: bold; }}
+                    h1 {{ border-bottom: 1px solid {c['hr_color']}; padding-bottom: 4px; font-size: 24px; }}
+                    h2 {{ font-size: 20px; }}
+                    h3 {{ font-size: 17px; }}
+                    code {{ background-color: {c['code_bg']}; color: {c['code_color']};
+                            padding: 1px 5px; border-radius: 3px;
+                            font-family: Consolas, monospace; }}
+                    pre {{ background-color: {c['code_bg']}; color: {c['code_color']};
+                           padding: 8px; border-radius: 4px; }}
+                    hr {{ border: none; border-top: 1px solid {c['hr_color']}; }}
+                    blockquote {{ color: #888; border-left: 3px solid {c['hr_color']};
+                                  padding-left: 10px; margin-left: 0; }}
+                """)
 
             self.txt_changelog.setStyleSheet(
                 f"QTextBrowser {{ "
-                f"  background-color: {body_bg}; "
-                f"  color: {text_color}; "
-                f"  border: 1px solid {hr_color}; "
+                f"  background-color: {c['body_bg']}; "
+                f"  color: {c['text_color']}; "
+                f"  border: 1px solid {c['hr_color']}; "
                 f"  border-radius: 6px; "
                 f"  padding: 12px; "
                 f"}}"
             )
-            self.txt_changelog.viewport().setStyleSheet(f"background-color: {body_bg};")
-            self.txt_changelog.viewport().setAutoFillBackground(True)
+            if viewport is not None:
+                viewport.setStyleSheet(f"background-color: {c['body_bg']};")
+                viewport.setAutoFillBackground(True)
 
             self.txt_changelog.setMarkdown(conteudo)
-            self._force_link_color(link_color)
+            self._force_link_color(c["link_color"])
 
             log.info(
                 f"Changelog carregado ({len(conteudo)} chars, "
@@ -268,7 +279,9 @@ class HelpView(BaseView):
             log.error(f"Falha ao ler CHANGELOG.md: {e}", exc_info=True)
 
     def _force_link_color(self, color_hex: str):
-        doc = self.txt_changelog.document()
+        doc: QTextDocument | None = self.txt_changelog.document()
+        if doc is None:
+            return
         color = QColor(color_hex)
         block = doc.begin()
         while block.isValid():
@@ -294,7 +307,9 @@ class HelpView(BaseView):
 
     def copy_to_clipboard(self):
         clean_text = strip_basic_html(self.firewall_text)
-        QApplication.clipboard().setText(clean_text)
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(clean_text)
         QMessageBox.information(
             self, "Copiado",
             "A documentação técnica foi copiada para a área de transferência."

@@ -9,7 +9,7 @@ class SettingsRepository:
     def __init__(self, db_manager: Optional[DatabaseManager] = None):
         self.db = db_manager or DatabaseManager()
 
-    def get(self, key: str, default: str = None) -> str:
+    def get(self, key: str, default: Optional[str] = None) -> Optional[str]:
         return self.db.get_setting(key, default)
 
     def set(self, key: str, value: str) -> None:

@@ -66,14 +66,15 @@ def test_format_smart_badge_colors():
     badge_warn = format_smart_badge("HDD", "Alerta (Warning)")
     assert "#f0ad4e" in badge_warn
 
-
 def test_dashboard_updates_hardware_smart_and_interactive_user_columns():
     fake_main = MagicMock()
     fake_main.queue_manager = MagicMock()
     fake_repo = MagicMock()
 
     view = DashboardView(main_window_ref=fake_main, exec_repo=fake_repo)
-    assert view.tbl_profiles.horizontalHeader().sectionResizeMode(0) == QHeaderView.ResizeMode.Interactive
+    header = view.tbl_profiles.horizontalHeader()
+    assert header is not None
+    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Interactive
 
     sample_data = {
         "HostName": "HUL-WK-UTI01",
@@ -99,12 +100,15 @@ def test_dashboard_updates_hardware_smart_and_interactive_user_columns():
     }
     view.update_telemetry_ui(sample_data)
 
+    item_p0 = view.tbl_profiles.item(0, 2)
+    item_p1 = view.tbl_profiles.item(1, 2)
     assert "UTI Adulto - Leito 01" in view.lbl_desc.text()
     assert "1 Ativo / 1 Desc." in view.lbl_logged_count.text()
-    assert "Ativo (ID 1)" in view.tbl_profiles.item(0, 2).text()
-    assert "Desconectado (ID 2)" in view.tbl_profiles.item(1, 2).text()
+    assert item_p0 is not None
+    assert "Ativo (ID 1)" in item_p0.text()
+    assert item_p1 is not None
+    assert "Desconectado (ID 2)" in item_p1.text()
     view.close()
-
 
 def test_dashboard_templates_load_properly():
     script_rep = load_ps_template("dashboard", "repair_agent", agent_target="zabbix")

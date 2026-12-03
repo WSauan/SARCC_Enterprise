@@ -2,6 +2,8 @@ from datetime import datetime
 
 from core.text_utils import fix_mojibake
 
+SCM_PROVIDER = "Service Control Manager"
+
 LOG_FILTER_PROFILES: dict[str, dict] = {
     "Todos (Padrão)": {
         "description": "Consulta padrão pelo nível/ID selecionado no log escolhido.",
@@ -34,7 +36,7 @@ LOG_FILTER_PROFILES: dict[str, dict] = {
         "description": "Falhas de inicialização, timeouts e quedas de serviços ou agentes (Zabbix, GLPI, Spooler, etc.).",
         "log_names": ["System"],
         "ids": [7000, 7009, 7011, 7022, 7023, 7024, 7031, 7034, 7036],
-        "providers": ["Service Control Manager"],
+        "providers": [SCM_PROVIDER],
     },
     "Disco, NTFS & S.M.A.R.T.": {
         "description": "Erros de disco, resets de controladora SATA/NVMe e falhas de sistema de arquivos NTFS.",
@@ -50,7 +52,7 @@ LOG_FILTER_PROFILES: dict[str, dict] = {
             "Microsoft-Windows-Kernel-Power",
             "Microsoft-Windows-WER-SystemErrorReporting",
             "EventLog",
-            "Service Control Manager",
+            SCM_PROVIDER,
         ],
     },
     "Rede & DNS": {
@@ -63,7 +65,7 @@ LOG_FILTER_PROFILES: dict[str, dict] = {
         "description": "Falhas de fila/impressão, erros do PrintService e interrupções do Spooler.",
         "log_names": ["System"],
         "ids": [307, 372, 808, 7031],
-        "providers": ["PrintService", "Service Control Manager"],
+        "providers": ["PrintService", SCM_PROVIDER],
     },
     "Falhas de Aplicações & MSI": {
         "description": "Crashes e travamentos de aplicações, exceções .NET e falhas de instalação/remoção MSI.",

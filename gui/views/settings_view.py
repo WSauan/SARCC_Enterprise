@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from core.config import DEFAULT_ZABBIX_SERVER_IP
 from core.credential_store import CredentialStore
 from gui.views.base_view import BaseView
 from gui.widgets.ui_components import ActionButton
@@ -96,13 +97,13 @@ class SettingsView(BaseView):
 
     def load_settings(self):
         # Rede
-        self.inp_share.setText(self.repo.get("share_root", r"\\hul-vp-imagem-cc\netshared"))
-        self.inp_server.setText(self.repo.get("server_root", r"\\hul-vp-imagem-cc"))
-        self.inp_zabbix.setText(self.repo.get("zabbix_ip", "10.8.245.12"))
-        self.inp_glpi.setText(self.repo.get("glpi_url", "https://chamados.hul-ufs.ebserh/front/inventory.php"))
+        self.inp_share.setText(self.repo.get("share_root", r"\\hul-vp-imagem-cc\netshared") or "")
+        self.inp_server.setText(self.repo.get("server_root", r"\\hul-vp-imagem-cc") or "")
+        self.inp_zabbix.setText(self.repo.get("zabbix_ip", DEFAULT_ZABBIX_SERVER_IP) or "")
+        self.inp_glpi.setText(self.repo.get("glpi_url", "https://chamados.hul-ufs.ebserh/front/inventory.php") or "")
 
         # Comportamento
-        notify_val = self.repo.get("notification_mode", "script")
+        notify_val = self.repo.get("notification_mode", "script") or "script"
         idx = {"script": 0, "lote": 1, "falha": 2}.get(notify_val, 0)
         self.cmb_notify.setCurrentIndex(idx)
 
@@ -126,7 +127,7 @@ class SettingsView(BaseView):
             self.repo.set("notification_mode", notify_map.get(self.cmb_notify.currentIndex(), "script"))
 
             QMessageBox.information(self, "Sucesso", "Configurações salvas com sucesso!\nAlgumas alterações podem exigir reinício do aplicativo.")
-            self.load_settings() # Recarrega para atualizar a UI
+            self.load_settings()  # Recarrega para atualizar a UI
         except Exception as e:
             QMessageBox.critical(self, "Erro", f"Falha ao salvar configurações:\n{e}")
 
