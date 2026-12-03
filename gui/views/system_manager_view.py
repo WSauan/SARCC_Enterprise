@@ -550,7 +550,7 @@ class SystemManagerView(BaseView):
         self.btn_copy_diagnostic.clicked.connect(self.copy_events_diagnostic)
         summary_header.addWidget(self.btn_copy_diagnostic)
 
-        self.btn_warranty_report = ActionButton("📄 Laudo Garantia (.txt)", variant="success")
+        self.btn_warranty_report = ActionButton("📄 Gerar Laudo Técnico (.txt)", variant="success")
         self.btn_warranty_report.setToolTip("Exporta laudo com Serial/BIOS, S.M.A.R.T. e eventos listados para garantia")
         self.btn_warranty_report.clicked.connect(self.export_warranty_report)
         summary_header.addWidget(self.btn_warranty_report)
@@ -967,7 +967,7 @@ class SystemManagerView(BaseView):
         self.btn_refresh_summary.setText("↻ Atualizar Resumo")
 
         self.btn_warranty_report.setEnabled(True)
-        self.btn_warranty_report.setText("📄 Laudo Garantia (.txt)")
+        self.btn_warranty_report.setText("📄 Gerar Laudo Técnico (.txt)")
 
         self.btn_search_printers.setEnabled(True)
         self.btn_search_printers.setText("🔎 Buscar Impressoras")
