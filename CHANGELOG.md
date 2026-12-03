@@ -1,8 +1,16 @@
 # Histórico de Versões (Changelog) — SARCC Enterprise
 
+## [4.1.0] - 2026-12-03
+
+### Adicionado
+- **Perfis Inteligentes de Logs de Eventos (`core/log_profiles.py` & `SystemManagerView`):** seletor pré-configurado de cenários de diagnóstico (**Domínio, GPO & Login Lento**, **Sessões, RDP/VNC & Desconexões**, **Serviços Críticos & Agentes**, **Disco, NTFS & S.M.A.R.T.**, **BSOD, Travamentos & Energia**, **Rede & DNS**, **Spooler & Impressoras** e **Falhas de Aplicações & MSI**) com ajuste automático do log recomendado e resumo em tempo real por severidade.
+- **Resumo e Cópia Rápida de Diagnóstico (`SystemManagerView`):** botão **📋 Copiar Diagnóstico** na aba **Logs de Eventos** que consolida estatísticas (Críticos, Erros, Avisos e Event ID mais recorrente) e as principais ocorrências formatadas para colagem direta em chamados (GLPI).
+
 ## [4.0.0] - 2026-12-01
 
 ### Adicionado
+- **View Central de Configurações (`SettingsView`):** gerenciamento centralizado de parâmetros operacionais (caminho do Share SMB, credenciais OAuth do GLPI via DPAPI, modo de notificação padrão, fonte da interface e timeout global).
+- **Cancelamento de Execuções (`TaskQueueManager` & `ExecutionView`):** encerramento imediato de processos PowerShell pendentes ou travados diretamente pela grade de execução.
 - **Filtro por Agente Instalado (`ExecutionView`):** verificação remota paralela para **Zabbix Agent 2**, **GLPI Agent**, **UltraVNC Server** e **DesktopInfo** (caminhos x64/x86 e diretório dedicado), permitindo manter apenas hosts sem o agente (antes de deploy) ou apenas hosts que já possuem o agente.
 - **Edição de Tarefas Agendadas (`SchedulerView`):** carregamento de tarefas existentes da tabela para edição direta de gatilho e parâmetros, com controle de cancelamento de edição (`✖ Cancelar Edição`) e limpeza automática de estado ao salvar.
 - **Testes Automatizados:** suíte dedicada para validação do filtro de presença de agentes (`tests/test_agent_presence_worker.py`) e do estado de edição no agendador (`tests/test_scheduler_editing_state.py`).
